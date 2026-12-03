@@ -1,0 +1,48 @@
+plugins {
+	kotlin("jvm") version "2.4.21"
+	kotlin("plugin.spring") version "2.4.21" // 스프링 클래스/함수를 'open'
+	kotlin("plugin.jpa") version "2.4.21" // JPA @Entity를 위한 no-arg/all-open
+	id("org.springframework.boot") version "4.2.0"
+	id("io.spring.dependency-management") version "1.1.7"
+}
+
+group = "com.example"
+version = "0.0.1-SNAPSHOT"
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(25)
+	}
+}
+
+repositories {
+	mavenCentral()
+}
+
+dependencies {
+	// Spring MVC, 내장 Tomcat, JSON(Jackson)
+	implementation("org.springframework.boot:spring-boot-starter-webmvc")
+	// JPA (03.02절에서 사용)
+	implementation("org.springframework.boot:spring-boot-starter-data-jpa")
+	implementation("org.springframework.boot:spring-boot-starter-actuator")
+	// 코틀린 data class (역)직렬화용 Jackson 모듈 (Boot 4 = Jackson 3)
+	implementation("tools.jackson.module:jackson-module-kotlin")
+	implementation("org.jetbrains.kotlin:kotlin-reflect")
+	implementation("org.jetbrains.kotlin:kotlin-stdlib")
+	// 실제 DB 설정 전까지 애플리케이션 기동용 인메모리 DB
+	runtimeOnly("com.h2database:h2")
+	testImplementation("org.springframework.boot:spring-boot-starter-actuator-test")
+	testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
+	testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")
+	testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+kotlin {
+	compilerOptions {
+		freeCompilerArgs.addAll("-Xjsr305=strict", "-Xemit-jvm-type-annotations")
+	}
+}
+
+tasks.withType<Test> {
+	useJUnitPlatform()
+}
