@@ -29,5 +29,14 @@ services:
     ports:
       - "${MEMBER_PORT:-8081}:8080"
 
+  gateway:
+    build: ./gateway
+    depends_on:
+      - member
+    environment:
+      MEMBER_SERVICE_URI: http://member:8080 # compose 네트워크 내부 주소
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+
 volumes:
   member-db-data:

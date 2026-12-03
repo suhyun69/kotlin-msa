@@ -1,0 +1,26 @@
+server:
+  port: 8080 # 게이트웨이는 MSA의 대표 포트 8080 사용
+
+spring:
+  application:
+    name: gateway-service
+
+  cloud:
+    gateway:
+      server:
+        webflux:
+          routes:
+            # --- 회원 서비스 라우트 ---
+            - id: member-service-route
+              # 지금은 고정 주소. (05장에서 서비스 디스커버리 'lb://MEMBER-SERVICE'로 변경)
+              # 로컬 기본값 localhost:8081, docker compose에서는 http://member:8080 주입
+              uri: ${MEMBER_SERVICE_URI:http://localhost:8081}
+              predicates:
+                - Path=/api/v1/members/**
+            # (product/order 라우트는 해당 서비스를 만들 때 추가)
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info
