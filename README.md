@@ -8,7 +8,7 @@
 
 | 서비스 | 경로 | 설명 | 상태 |
 |---|---|---|---|
-| member | [`member/`](member) | 회원 API | 03장 02절 (JPA + PostgreSQL) |
+| member | [`member/`](member) | 회원 API | 03장 03절 (Kotest 단위/통합 테스트) |
 
 ## 기술 스택
 
@@ -16,7 +16,8 @@
 - Spring Boot 4.2.0 (Spring MVC, Spring Data JPA, Actuator)
 - PostgreSQL 17, Flyway
 - Gradle 9.9 (Kotlin DSL)
-- Docker Compose, Testcontainers
+- Docker Compose
+- 테스트: Kotest 6, MockK, Testcontainers
 
 ## 프로젝트 구조
 
@@ -92,12 +93,20 @@ DB 접속 정보는 환경변수 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`로 설�
 
 ### 테스트
 
-Testcontainers로 PostgreSQL을 띄워 통합 테스트하므로 Docker가 실행 중이어야 합니다.
+Kotest(JUnit5 플랫폼)로 작성하며, Docker가 실행 중이어야 합니다. (통합 테스트가 Testcontainers로 PostgreSQL을 띄움)
 
 ```bash
 cd member
 ./gradlew test
 ```
+
+| 종류 | 클래스 | 스타일 | 방식 |
+|---|---|---|---|
+| 단위 | `service/MemberServiceTest` | `BehaviorSpec` (Given/When/Then) | MockK로 `MemberRepository` 대체 |
+| 통합 | `api/MemberControllerTest` | `DescribeSpec` (describe/context/it) | `@SpringBootTest` + MockMvc + PostgreSQL 컨테이너 |
+
+- Kotest 전역 설정은 `src/test/kotlin/io/kotest/provided/ProjectConfig.kt`에 있으며, `SpringExtension`이 스펙 생성자에 스프링 빈을 주입합니다.
+- Kotlin 확장 함수(`findByIdOrNull` 등)는 MockK로 직접 모킹할 수 없으므로, 내부에서 호출되는 `findById`를 모킹합니다.
 
 ### API
 

@@ -19,6 +19,8 @@ repositories {
 	mavenCentral()
 }
 
+val kotestVersion = "6.2.7"
+
 dependencies {
 	// Spring MVC, 내장 Tomcat, JSON(Jackson)
 	implementation("org.springframework.boot:spring-boot-starter-webmvc")
@@ -40,6 +42,12 @@ dependencies {
 	testImplementation("org.testcontainers:testcontainers-junit-jupiter")
 	testImplementation("org.testcontainers:testcontainers-postgresql")
 	testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")
+	// Kotest (JUnit5 플랫폼 위에서 동작) + Spring 연동
+	testImplementation("io.kotest:kotest-runner-junit5:$kotestVersion")
+	testImplementation("io.kotest:kotest-assertions-core:$kotestVersion")
+	testImplementation("io.kotest:kotest-extensions-spring:$kotestVersion")
+	// 코틀린 네이티브 Mocking 라이브러리
+	testImplementation("io.mockk:mockk:1.14.13")
 	testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
