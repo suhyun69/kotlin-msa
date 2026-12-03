@@ -1,0 +1,33 @@
+name: kotlin-msa
+
+services:
+  member-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: member
+      POSTGRES_USER: member
+      POSTGRES_PASSWORD: member
+    ports:
+      - "${MEMBER_DB_PORT:-5433}:5432"
+    volumes:
+      - member-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U member -d member"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  member:
+    build: ./member
+    depends_on:
+      member-db:
+        condition: service_healthy # DB 준비 후 기동 → 기동 시 Flyway가 스키마 초기화
+    environment:
+      DB_URL: jdbc:postgresql://member-db:5432/member
+      DB_USERNAME: member
+      DB_PASSWORD: member
+    ports:
+      - "${MEMBER_PORT:-8081}:8080"
+
+volumes:
+  member-db-data:
