@@ -35,7 +35,8 @@ up:
 	$(call wait_up,gateway,http://localhost:$(GATEWAY_PORT)/actuator/health)
 	$(call wait_passing,member-service)
 	@echo "Consul UI: http://localhost:$(CONSUL_PORT)"
-	@echo "Config Server: http://localhost:$(CONFIG_PORT)/member-service/default"
+	@echo "프로파일: $(or $(SPRING_PROFILES_ACTIVE),dev)"
+	@echo "Config Server: http://localhost:$(CONFIG_PORT)/member-service/$(or $(SPRING_PROFILES_ACTIVE),dev)"
 
 ## 컨테이너 중지 (DB 데이터 유지)
 down:

@@ -1,0 +1,10 @@
+# ============================================================
+# gateway-service + prod 프로파일 (가장 높은 우선순위)
+# ============================================================
+
+# Swagger UI 비공개 (member 의 /v3/api-docs 도 member-service-prod.yml 에서 비활성화)
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

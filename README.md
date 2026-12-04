@@ -8,9 +8,9 @@
 
 | 서비스 | 경로 | 설명 | 상태 |
 |---|---|---|---|
-| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 04절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시) |
-| member | [`member/`](member) | 회원 API | 05장 04절 (역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시) |
-| config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) + 설정 변경 감지·Bus 방송 | 05장 04절 |
+| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 05절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시, 프로파일) |
+| member | [`member/`](member) | 회원 API | 05장 05절 (역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
+| config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) + 설정 변경 감지·Bus 방송, 프로파일별 설정 | 05장 05절 |
 | consul | `docker-compose.yml` | 서비스 디스커버리 (HashiCorp Consul) | 05장 02절 |
 | kafka | `docker-compose.yml` | 메시지 브로커 (Spring Cloud Bus 전파용, KRaft 단일 노드) | 05장 04절 |
 
@@ -51,7 +51,7 @@ member·gateway의 설정(DB, JWT, 라우팅 등)은 각 서비스가 아닌 con
 | `security.required-roles` | `/api/v1/orders/**` | `USER` (order 서비스 추가 대비) |
 | (그 외) | | 유효한 토큰만 있으면 통과 |
 
-- 역할: 가입하면 항상 `USER`입니다. `ADMIN`은 member 기동 시 `ADMIN_EMAIL`/`ADMIN_PASSWORD` 환경변수로만 생성되며, compose 기본값은 `admin@example.com` / `admin1234`(로컬 개발용)입니다.
+- 역할: 가입하면 항상 `USER`입니다. `ADMIN`은 member 기동 시 `admin.email`/`admin.password` 설정으로만 생성되며, dev 프로파일 기본값은 `admin@example.com` / `admin1234`(로컬 개발용)입니다. prod는 `ADMIN_EMAIL`/`ADMIN_PASSWORD` 환경변수를 줄 때만 생성합니다.
 - 클라이언트가 직접 보낸 `X-Member-Id` 헤더는 게이트웨이가 항상 제거합니다. (위장 방지)
 
 ```bash
@@ -124,6 +124,7 @@ kotlin-msa/
 | [05.02](https://wikidocs.net/298438) | HashiCorp Consul 서비스 디스커버리 | gateway, member, consul |
 | [05.03](https://wikidocs.net/298436) | Spring Cloud Config Server 중앙 설정 관리 | config-service, gateway, member |
 | [05.04](https://wikidocs.net/298437) | 설정 형상 관리, 동적 리프레시(`/actuator/refresh`), Spring Cloud Bus(Kafka) 전파 | config-service, gateway, member, kafka |
+| [05.05](https://wikidocs.net/298440) | 환경 분리(dev, prod): 프로파일별 설정 파일 | config-service, gateway, member |
 
 ## 빠른 시작
 
@@ -164,6 +165,12 @@ make up
 
 ```bash
 GATEWAY_PORT=9000 make up
+```
+
+설정 프로파일은 기본 `dev`이며, `SPRING_PROFILES_ACTIVE`로 바꿀 수 있습니다. prod는 비밀 키를 반드시 환경변수로 줘야 합니다. (아래 [프로파일별 설정](#프로파일별-설정-dev--prod) 참고)
+
+```bash
+SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 ```
 
 ## 책과 다른 점
@@ -218,6 +225,12 @@ GATEWAY_PORT=9000 make up
 | 게이트웨이 보안 설정 | - | `SecurityProperties`를 setter 바인딩(`var`)으로 바꾸고, 필터가 요청마다 읽음 | 생성자 바인딩(불변)이나 생성자에서 미리 파싱하면 리프레시가 반영되지 않음 |
 | Spring Cloud Bus 트리거 | Git 웹훅 → config-service `/monitor` | config-monitor의 파일 감시(native `file:` 위치)가 변경을 감지해 자동 발행, 수동은 `/actuator/busrefresh` | Git 웹훅이 없음. 최신 `/monitor`는 서명 검증이 기본이라 서명 없는 요청은 403 |
 | Kafka | 언급만 (설치 없음) | `apache/kafka:4.3.1` KRaft 단일 노드 (ZooKeeper 없음) | 최신 Kafka는 ZooKeeper 제거 |
+| 환경 구성 | dev·stage·prod | dev·prod | stage는 prod와 같은 구조라 생략 (필요하면 `*-stage.yml` 추가) |
+| dev DB | H2 인메모리 (`ddl-auto: create-drop`) | PostgreSQL 컨테이너 + Flyway (base 설정 그대로) | 운영과 같은 DB·스키마 관리 유지 |
+| 기본 프로파일 | `bootstrap.yml`의 `spring.profiles.active: dev` | `spring.profiles.default: dev` | `active`는 환경변수와 섞이기 쉬움. `default`는 아무것도 지정하지 않을 때만 적용 |
+| 설정 파일 우선순위 | 서비스 파일 > 프로파일 공통 파일 | 프로파일 공통 파일 > 서비스 파일 | 실제 Config Server 동작 (테스트로 확인) |
+| prod 비밀 값 | `'{cipher}...'` 암호화 | 기본값 없는 `${JWT_SECRET}`, `${DB_PASSWORD}` 등 환경변수 필수 | 암호화는 다루지 않음. 값이 없으면 기동 실패로 사고 방지 |
+| prod 노출 축소 | - | refresh 엔드포인트, Swagger UI, API 문서 비공개 | 운영 공격면 축소 |
 
 ## API 문서 (Swagger UI)
 
@@ -235,22 +248,61 @@ Spring Cloud Config Server로 각 서비스의 설정을 HTTP로 제공합니다
 
 ```
 config-service/src/main/resources/config-repo/
-├── application.yml       # 모든 서비스 공통: Consul 설정, jwt.secret, actuator 노출
-├── member-service.yml    # member 전용: 포트, DB, JPA, Flyway, JWT 만료, 관리자 계정
-└── gateway-service.yml   # gateway 전용: 포트, 라우팅·필터·타임아웃·재시도, security, Swagger UI
+├── application.yml            # 모든 서비스 공통: Consul, Kafka, jwt.secret(개발용 기본값), actuator(health, info)
+├── application-dev.yml        # dev 공통: refresh/busrefresh 엔드포인트, com.example DEBUG 로그
+├── application-prod.yml       # prod 공통: jwt.secret 환경변수 필수, INFO 로그
+├── member-service.yml         # member 전용: 포트, DB, JPA, Flyway, JWT 만료, 관리자 계정(빈 값)
+├── member-service-dev.yml     # member + dev: 관리자 기본 계정
+├── member-service-prod.yml    # member + prod: DB 정보 환경변수 필수, 토큰 30분, API 문서 비공개
+├── gateway-service.yml        # gateway 전용: 포트, 라우팅·필터·타임아웃·재시도, security, Swagger UI
+└── gateway-service-prod.yml   # gateway + prod: Swagger UI 비공개
 ```
 
 - 클라이언트(member, gateway)의 `application.yml`에는 `spring.application.name`과 Config Server 주소(`spring.config.import`)만 남아 있습니다.
-- 클라이언트는 기동 시 `GET /{spring.application.name}/default`로 설정을 받습니다. 우선순위는 `{서비스명}.yml` > `application.yml`(공통)입니다.
+- 클라이언트는 기동 시 `GET /{spring.application.name}/{프로파일}`로 설정을 받습니다. 우선순위는 아래 [프로파일별 설정](#프로파일별-설정-dev--prod)을 참고하세요.
 - `${DB_URL:...}` 같은 플레이스홀더는 Config Server가 해석하지 않고 그대로 내려주며, 각 클라이언트가 자신의 환경변수로 해석합니다. 그래서 compose의 서비스별 환경변수(`DB_URL`, `CONSUL_HOST` 등)는 그대로 동작합니다.
 - 클라이언트는 `fail-fast: true`라서 Config Server에 연결하지 못하면 기동에 실패합니다. (compose에서는 config-service 헬스 체크 통과 후 기동)
 - 설정 위치: 기본은 jar 안의 `classpath:/config-repo/`, compose에서는 같은 폴더를 볼륨으로 마운트해 `file:/config-repo/`를 사용합니다. 파일을 고치면 config-service가 변경을 감지해 Spring Cloud Bus로 해당 서비스에 리프레시를 방송하므로, 몇 초 안에 재시작 없이 반영됩니다. (아래 동적 리프레시·Spring Cloud Bus 참고)
 
 ```bash
-curl -s localhost:8888/member-service/default    # member가 받는 설정 (전용 + 공통)
+curl -s localhost:8888/member-service/dev        # member가 dev 에서 받는 설정 (4개 파일)
 curl -s localhost:8888/gateway-service/default   # gateway가 받는 설정
 curl -X POST localhost:8888/actuator/busrefresh # (수동) 모든 서비스에 리프레시 방송
 ```
+
+### 프로파일별 설정 (dev / prod)
+
+같은 이미지(jar)를 실행할 때 프로파일만 바꿔 환경별 설정을 적용합니다. 클라이언트는 `spring.profiles.default: dev`라서 지정하지 않으면 dev로 실행되고, 운영에서는 `SPRING_PROFILES_ACTIVE=prod`(환경변수)나 `-Dspring.profiles.active=prod`로 덮어씁니다.
+
+Config Server는 서비스 이름과 프로파일로 최대 4개 파일을 합칩니다. 실제 우선순위는 다음과 같습니다(위가 높음, `ConfigServerTest`로 검증).
+
+| 순위 | 파일 | 예 (member, prod) |
+|---|---|---|
+| 1 | `{서비스명}-{프로파일}.yml` | `member-service-prod.yml` |
+| 2 | `application-{프로파일}.yml` | `application-prod.yml` |
+| 3 | `{서비스명}.yml` | `member-service.yml` |
+| 4 | `application.yml` | `application.yml` |
+
+> 책은 `member-service.yml`이 `application-prod.yml`보다 우선한다고 설명하지만, 실제로는 **프로파일 파일이 서비스 파일보다 우선**합니다. 그래서 프로파일 공통 파일에는 서비스별로 달라야 하는 값을 넣지 않습니다.
+
+| 항목 | dev (기본) | prod |
+|---|---|---|
+| `jwt.secret` | 개발용 기본값 | `JWT_SECRET` 환경변수 필수 (없으면 기동 실패) |
+| DB 접속 정보 | 기본값 있음 | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` 필수 |
+| 토큰 만료 | 1시간 | 30분 |
+| 관리자 계정 | `admin@example.com` / `admin1234` 자동 생성 | 환경변수를 줄 때만 생성 |
+| `/actuator/refresh`, `busrefresh` | 열림 | 닫힘 (설정 변경은 Bus 자동 전파로만) |
+| Swagger UI, `/v3/api-docs` | 열림 | 닫힘 (404) |
+| 로그 | `com.example` DEBUG | INFO |
+
+```bash
+curl -s localhost:8888/member-service/prod    # prod 에서 받는 설정 확인
+SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<운영 키> docker compose up -d member gateway   # 실행 중인 환경을 prod 로 전환
+docker compose up -d member gateway           # 다시 dev 로
+```
+
+- compose의 `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`는 값 없이 선언되어 있어, 호스트 셸에 있을 때만 컨테이너로 전달됩니다. (빈 문자열이 전달되면 설정의 기본값이 무시되기 때문)
+- prod에서도 config-repo 파일을 고치면 Bus로 자동 반영됩니다. (refresh 엔드포인트만 닫힘)
 
 ### 동적 리프레시 (`/actuator/refresh`)
 
@@ -303,7 +355,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server loca
 - 책은 Git 웹훅이 config-service의 `/monitor`를 호출하는 방식입니다. 이 프로젝트는 Git 저장소 대신 폴더를 쓰므로, config-monitor가 native 설정 폴더(`file:/config-repo/`)를 직접 감시합니다. (jar 안의 `classpath:` 위치는 감시하지 않으므로 compose처럼 폴더를 마운트했을 때만 자동 전파됩니다)
 - `/actuator/busrefresh`는 member·gateway에서도 호출할 수 있으며, 어디서 호출하든 Bus를 통해 같은 방식으로 전파됩니다.
 
-> 주의: `/actuator/refresh`, `/actuator/busrefresh`는 인증 없이 열려 있습니다. 특히 게이트웨이(8080)는 외부에 노출되는 포트라 누구나 (전체) 리프레시를 일으킬 수 있습니다. 운영에서는 actuator를 별도 관리 포트(`management.server.port`)로 분리하거나 인증을 걸어야 합니다.
+> 주의: dev에서 `/actuator/refresh`, `/actuator/busrefresh`는 인증 없이 열려 있습니다. 특히 게이트웨이(8080)는 외부에 노출되는 포트라 누구나 (전체) 리프레시를 일으킬 수 있습니다. prod 프로파일에서는 member·gateway가 이 엔드포인트를 닫습니다. config-service의 `busrefresh`는 계속 열려 있으므로 config-service는 외부에 노출하지 않아야 합니다.
 
 > 주의: Config Server는 인증 없이 `jwt.secret` 같은 민감한 값을 그대로 응답합니다. 로컬 개발용이며, 운영에서는 Config Server를 외부에 노출하지 않고 인증·암호화(`{cipher}`)나 Vault 등을 함께 사용해야 합니다.
 
@@ -315,7 +367,7 @@ cd config-service
 ./gradlew test      # Consul 없이, 설정 파일 제공 여부 검증
 ```
 
-- `ConfigServerTest`: 서비스별로 전용 + 공통 설정을 우선순위대로 돌려주는지, 플레이스홀더를 그대로 두는지, 전용 파일이 없는 서비스는 공통 설정만 받는지
+- `ConfigServerTest`: 서비스별로 전용 + 공통 설정을 우선순위대로 돌려주는지, 플레이스홀더를 그대로 두는지, 전용 파일이 없는 서비스는 공통 설정만 받는지, 프로파일별 4개 파일 우선순위, prod(기본값 없음·refresh 닫힘)·dev(관리자 계정·refresh 열림) 설정
 - 테스트에서는 Kafka가 없으므로 Consul과 함께 Spring Cloud Bus도 끕니다(`spring.cloud.bus.enabled: false`, member·gateway도 동일). Bus 전파는 `make up` 환경에서 확인합니다.
 
 ## gateway 서비스
@@ -440,7 +492,7 @@ cd member
 DB_URL=jdbc:postgresql://localhost:5433/member ./gradlew bootRun
 ```
 
-설정은 config-service의 `config-repo/member-service.yml`(+ 공통 `application.yml`)에서 받아옵니다. Config Server 주소는 `CONFIG_SERVER_URI`(기본 `http://localhost:8888`)이며, 설정 안의 플레이스홀더는 환경변수로 바꿀 수 있습니다: DB `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` / JWT `JWT_SECRET`, `JWT_EXPIRATION`(기본 `PT1H`) / 관리자 `ADMIN_EMAIL`, `ADMIN_PASSWORD`(비어 있으면 생성 안 함) / Consul `CONSUL_HOST`(기본 `localhost`), `CONSUL_PORT`(기본 `8500`). 기동 시 config-service와 Consul이 떠 있어야 하며, 테스트에서는 둘 다 끄고 `config-repo` 파일을 직접 읽습니다. 스키마는 Flyway가 관리하며, Hibernate는 `validate`만 수행합니다.
+설정은 config-service의 `config-repo/member-service.yml`(+ 공통 `application.yml`)에서 받아옵니다. Config Server 주소는 `CONFIG_SERVER_URI`(기본 `http://localhost:8888`)이며, 설정 안의 플레이스홀더는 환경변수로 바꿀 수 있습니다: DB `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` / JWT `JWT_SECRET`, `JWT_EXPIRATION`(기본 `PT1H`) / 관리자 `ADMIN_EMAIL`, `ADMIN_PASSWORD`(dev 기본 `admin@example.com`/`admin1234`, prod는 없으면 생성 안 함) / 프로파일 `SPRING_PROFILES_ACTIVE`(기본 `dev`) / Consul `CONSUL_HOST`(기본 `localhost`), `CONSUL_PORT`(기본 `8500`). 기동 시 config-service와 Consul이 떠 있어야 하며, 테스트에서는 둘 다 끄고 `config-repo` 파일을 직접 읽습니다. 스키마는 Flyway가 관리하며, Hibernate는 `validate`만 수행합니다.
 
 ### DB 마이그레이션 (Flyway)
 

@@ -1,0 +1,15 @@
+# ============================================================
+# prod 프로파일: 모든 서비스 공통 (운영)
+# ============================================================
+
+# 운영 비밀 키는 반드시 환경변수로 주입. 기본값이 없으므로 JWT_SECRET 이 없으면 기동 실패 (개발용 키로 운영되는 사고 방지)
+jwt:
+  secret: ${JWT_SECRET}
+
+# refresh/busrefresh 엔드포인트는 노출하지 않는다 (공통 설정의 health, info 만).
+# 설정 변경은 config-service 의 파일 감시 → Spring Cloud Bus 로 전파된다.
+
+logging:
+  level:
+    root: INFO
+    com.example: INFO

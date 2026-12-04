@@ -92,16 +92,17 @@ services:
       kafka:
         condition: service_healthy # Bus 로 리프레시 이벤트 수신
     environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev} # 설정 프로파일 (dev | prod)
       CONFIG_SERVER_URI: http://config-service:8888
       KAFKA_BROKERS: kafka:9092
       DB_URL: jdbc:postgresql://member-db:5432/member
       DB_USERNAME: member
       DB_PASSWORD: member
       CONSUL_HOST: consul
-      # (JWT_SECRET 등 공통 설정은 config-service 가 제공)
-      # 기동 시 생성할 관리자 계정 (로컬 개발용 기본값)
-      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin1234}
+      # 값 없이 적은 변수는 호스트 셸에 있을 때만 전달 (없으면 config-repo 의 프로파일별 기본값 사용)
+      JWT_SECRET: # prod 에서는 필수
+      ADMIN_EMAIL: # dev 기본값 admin@example.com
+      ADMIN_PASSWORD: # dev 기본값 admin1234
     ports:
       - "${MEMBER_PORT:-8081}:8080"
 
@@ -117,8 +118,10 @@ services:
       member:
         condition: service_started
     environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       CONFIG_SERVER_URI: http://config-service:8888
       KAFKA_BROKERS: kafka:9092
+      JWT_SECRET: # prod 에서는 필수 (member 와 동일한 값)
       CONSUL_HOST: consul # member 주소는 Consul 에서 조회 (lb://member-service)
     ports:
       - "${GATEWAY_PORT:-8080}:8080"

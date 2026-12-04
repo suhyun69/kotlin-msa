@@ -1,6 +1,6 @@
 # ============================================================
-# 모든 서비스 공통 설정 (config-service 가 모든 클라이언트에 함께 내려준다)
-# 우선순위: {서비스명}.yml > application.yml (서비스 전용 설정이 공통 설정을 덮어씀)
+# 모든 서비스·모든 프로파일 공통 설정 (가장 낮은 우선순위)
+# 프로파일별 파일: application-{profile}.yml, {서비스명}-{profile}.yml 이 이 값을 덮어쓴다. (README 참고)
 # ${...} 플레이스홀더는 각 서비스(클라이언트)에서 자신의 환경변수로 해석된다.
 # ============================================================
 
@@ -28,7 +28,7 @@ spring:
           brokers: ${KAFKA_BROKERS:localhost:9094}
 
 # JWT 비밀 키: member(발급)와 gateway(검증)가 반드시 같아야 하므로 공통 설정에서 한 번만 관리
-# 기본값은 로컬 개발용. 운영에서는 JWT_SECRET 환경변수로 주입
+# 기본값은 로컬 개발·테스트용. prod 프로파일은 기본값 없이 JWT_SECRET 환경변수 필수 (application-prod.yml)
 jwt:
   secret: ${JWT_SECRET:local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits}
 
@@ -36,6 +36,5 @@ management:
   endpoints:
     web:
       exposure:
-        # refresh:    POST /actuator/refresh    → 이 인스턴스만 설정 다시 받아오기 (05.04 동적 리프레시)
-        # busrefresh: POST /actuator/busrefresh → Bus 로 모든 서비스·인스턴스에 리프레시 방송
-        include: health, info, refresh, busrefresh
+        # 기본은 헬스 체크·정보만 노출. refresh/busrefresh 는 dev 프로파일에서만 연다 (application-dev.yml)
+        include: health, info

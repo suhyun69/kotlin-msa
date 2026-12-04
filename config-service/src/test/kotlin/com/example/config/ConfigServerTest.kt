@@ -51,6 +51,38 @@ class ConfigServerTest(
             }
         }
 
+        it("프로파일별 파일은 더 구체적일수록 앞(우선순위 높음): 서비스-프로파일 > 공통-프로파일 > 서비스 > 공통") {
+            mockMvc.get("/member-service/prod").andExpect {
+                status { isOk() }
+                jsonPath("$.profiles[0]") { value("prod") }
+                jsonPath("$.propertySources", hasSize<Any>(4))
+                jsonPath("$.propertySources[0].name") { value("classpath:/config-repo/member-service-prod.yml") }
+                jsonPath("$.propertySources[1].name") { value("classpath:/config-repo/application-prod.yml") }
+                jsonPath("$.propertySources[2].name") { value("classpath:/config-repo/member-service.yml") }
+                jsonPath("$.propertySources[3].name") { value("classpath:/config-repo/application.yml") }
+            }
+        }
+
+        it("prod 는 비밀 키·DB 정보에 기본값이 없고, refresh 엔드포인트를 열지 않는다") {
+            mockMvc.get("/member-service/prod").andExpect {
+                jsonPath("$.propertySources[0].source['spring.datasource.url']") { value("\${DB_URL}") }
+                jsonPath("$.propertySources[1].source['jwt.secret']") { value("\${JWT_SECRET}") }
+                jsonPath("$.propertySources[3].source['management.endpoints.web.exposure.include']") {
+                    value("health, info")
+                }
+            }
+        }
+
+        it("dev 는 관리자 기본 계정과 refresh/busrefresh 엔드포인트를 연다") {
+            mockMvc.get("/member-service/dev").andExpect {
+                jsonPath("$.propertySources[0].name") { value("classpath:/config-repo/member-service-dev.yml") }
+                jsonPath("$.propertySources[0].source['admin.email']") { value("\${ADMIN_EMAIL:admin@example.com}") }
+                jsonPath("$.propertySources[1].source['management.endpoints.web.exposure.include']") {
+                    value("health, info, refresh, busrefresh")
+                }
+            }
+        }
+
         it("전용 설정 파일이 없는 서비스는 공통 설정만 받는다") {
             mockMvc.get("/unknown-service/default").andExpect {
                 status { isOk() }

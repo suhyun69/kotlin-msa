@@ -22,7 +22,7 @@ spring:
 jwt:
   expiration: ${JWT_EXPIRATION:PT1H}
 
-# 기동 시 생성할 관리자(ADMIN) 계정. 비어 있으면 생성하지 않는다. (docker compose 에서 로컬 개발용 값 주입)
+# 기동 시 생성할 관리자(ADMIN) 계정. 비어 있으면 생성하지 않는다. (dev 프로파일에서 기본값 제공)
 admin:
   email: ${ADMIN_EMAIL:}
   password: ${ADMIN_PASSWORD:}

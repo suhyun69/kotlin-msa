@@ -1,0 +1,15 @@
+# ============================================================
+# dev 프로파일: 모든 서비스 공통 (로컬 개발, docker compose 기본값)
+# ============================================================
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # refresh:    POST /actuator/refresh    → 이 인스턴스만 설정 다시 받아오기 (05.04 동적 리프레시)
+        # busrefresh: POST /actuator/busrefresh → Bus 로 모든 서비스·인스턴스에 리프레시 방송
+        include: health, info, refresh, busrefresh
+
+logging:
+  level:
+    com.example: DEBUG # 우리 코드는 상세 로그
