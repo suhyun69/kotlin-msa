@@ -9,6 +9,10 @@ spring:
     gateway:
       server:
         webflux:
+          # --- 모든 라우트에 기본으로 적용될 필터 ---
+          default-filters:
+            # 커스텀 필터 팩토리 이름 (클래스명)
+            - AuthenticationFilter
           routes:
             # --- 회원 서비스 라우트 ---
             - id: member-service-route
@@ -36,6 +40,11 @@ spring:
                 - Path=/member/v3/api-docs
               filters:
                 - RewritePath=/member/v3/api-docs, /v3/api-docs
+
+# JWT 검증용 비밀 키. member 서비스와 반드시 같아야 한다.
+# 기본값은 로컬 개발용. 운영에서는 JWT_SECRET 환경변수로 주입 (05장 Config Server 에서 중앙 관리 예정)
+jwt:
+  secret: ${JWT_SECRET:local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits}
 
 # Swagger UI: http://localhost:8080/swagger-ui.html
 springdoc:

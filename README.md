@@ -8,14 +8,43 @@
 
 | 서비스 | 경로 | 설명 | 상태 |
 |---|---|---|---|
-| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 04장 02절 (라우팅 + 필터) |
-| member | [`member/`](member) | 회원 API | 03장 03절 (Kotest 단위/통합 테스트) |
+| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 04장 03절 (JWT 인증) |
+| member | [`member/`](member) | 회원 API | 04장 03절 (로그인, JWT 발급) |
 
 ```
 클라이언트 ──▶ gateway :8080 ──(/api/v1/members/**)──▶ member :8081 ──▶ member-db :5433
 ```
 
 클라이언트는 게이트웨이(8080)만 호출하며, 내부 서비스 주소를 알 필요가 없습니다.
+
+## 인증 흐름 (JWT)
+
+```
+1) 로그인     클라이언트 ── POST /login ──▶ gateway (공개 경로, 통과) ──▶ member: 이메일/비밀번호 검증 → JWT 발급
+2) API 호출   클라이언트 ── Authorization: Bearer {JWT} ──▶ gateway
+3) 토큰 검증  gateway: 서명·만료 검증
+               ├─ 성공: X-Member-Id: {회원 ID} 헤더 추가 ──▶ 내부 서비스 (JWT를 몰라도 됨)
+               └─ 실패: 401 Unauthorized 즉시 반환 (내부 서비스로 전달하지 않음)
+```
+
+- 인증은 게이트웨이에서 중앙 처리하는 **횡단 관심사**입니다. 내부 서비스는 `X-Member-Id` 헤더만 신뢰합니다.
+- 토큰은 HMAC-SHA(대칭키)로 서명하며, member(발급)와 gateway(검증)가 같은 `JWT_SECRET`을 사용합니다.
+- 공개 경로: `POST /api/v1/members/join`, `POST /api/v1/members/login`, `/{서비스}/v3/api-docs`
+- 클라이언트가 직접 보낸 `X-Member-Id` 헤더는 게이트웨이가 항상 제거합니다. (위장 방지)
+
+```bash
+# 가입 → 로그인 → 토큰으로 내 정보 조회
+curl -X POST http://localhost:8080/api/v1/members/join -H 'Content-Type: application/json' \
+  -d '{"email":"hong@example.com","name":"홍길동","address":"서울","password":"password123"}'
+
+TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/members/login -H 'Content-Type: application/json' \
+  -d '{"email":"hong@example.com","password":"password123"}' | jq -r .accessToken)
+
+curl http://localhost:8080/api/v1/members/me -H "Authorization: Bearer $TOKEN"   # 200
+curl http://localhost:8080/api/v1/members/me                                     # 401
+```
+
+> 주의: member의 호스트 포트(8081)는 디버깅용으로 열려 있어 게이트웨이를 우회할 수 있습니다. 운영에서는 내부 서비스 포트를 외부에 노출하지 않습니다.
 
 ## 기술 스택
 
@@ -26,7 +55,8 @@
 - Gradle 9.9 (Kotlin DSL)
 - Docker Compose
 - API 문서: springdoc-openapi 3 (Swagger UI)
-- 테스트: Kotest 6, MockK, Testcontainers
+- 인증: JWT (jjwt 0.13), BCrypt (`spring-security-crypto`)
+- 테스트: Kotest 6, MockK, Testcontainers, MockWebServer
 
 ## 프로젝트 구조
 
@@ -54,8 +84,7 @@ kotlin-msa/
 | [03.03](https://wikidocs.net/298424) | Kotest 단위/통합 테스트 | member |
 | [04.01](https://wikidocs.net/298434) | Spring Cloud Gateway 구축, 라우팅 | gateway |
 | [04.02](https://wikidocs.net/298431) | 글로벌 필터, 라우트별 게이트웨이 필터 | gateway |
-
-> 인증/인가(04.03~)는 아직 반영하지 않았습니다.
+| [04.03](https://wikidocs.net/298433) | JWT 기반 인증, 회원 서비스와 게이트웨이 연동 | gateway, member |
 
 ## 빠른 시작
 
@@ -112,6 +141,12 @@ GATEWAY_PORT=9000 make up
 | 글로벌 필터 latency | 측정 로직 생략 | 요청 시작 시각으로 실제 측정, 가장 먼저 실행(`HIGHEST_PRECEDENCE`) | 전체 처리 시간을 로그로 확인 |
 | 미래 서비스 라우트 | product/order 라우트 미리 등록 | 서비스 생성 시 추가 | 없는 서비스로 라우팅하면 오류만 발생 |
 | 호스트 포트 | DB 5432 | DB 5433 | 로컬 다른 프로젝트와 충돌 회피 |
+| 로그인 구현 | 흐름만 설명 (member 코드 없음) | 비밀번호(BCrypt) 컬럼·`/login`·JWT 발급(`JwtProvider`) 구현, `/me` 추가 | 실제로 토큰을 발급해 전체 흐름을 검증 |
+| 공개 경로 판별 | `path.contains("/join")` 등 문자열 포함 | 경로 패턴 목록(`PathPattern`)으로 정확히 일치 | `/api/v1/orders/join-x` 같은 경로가 우회되는 문제 방지 |
+| `X-Member-Id` 위장 | 처리 없음 | 클라이언트가 보낸 헤더를 항상 제거 후 토큰 값으로 설정 | 공개 경로 등에서 헤더 위장 방지 |
+| API 문서 경로 | - | 공개 경로에 포함 | Swagger UI가 토큰 없이 문서를 불러오도록 |
+| 401 응답 | 상태 코드만 | JSON 본문 + 경고 로그 | 원인 추적 |
+| JWT secret | yml에 하드코딩 | `JWT_SECRET` 환경변수 (기본값은 로컬 개발용) | 운영 비밀 키 분리 |
 
 ## API 문서 (Swagger UI)
 
@@ -130,9 +165,12 @@ Spring Cloud Gateway(WebFlux/Netty 기반, 논블로킹)로 경로별 라우팅�
 ```
 gateway/src/main/kotlin/com/example/gateway
 ├── GatewayApplication.kt
-└── filter/
-    └── GlobalLoggingFilter.kt               # 글로벌 필터 (모든 라우트)
-gateway/src/main/resources/application.yml   # 라우팅 규칙 + 라우트별 필터
+├── filter/
+│   ├── GlobalLoggingFilter.kt               # 글로벌 필터 (모든 라우트)
+│   └── AuthenticationFilter.kt              # JWT 인증 필터 (default-filters)
+└── util/
+    └── JwtUtil.kt                           # JWT 서명·만료 검증
+gateway/src/main/resources/application.yml   # 라우팅 규칙 + 필터 + jwt.secret
 ```
 
 라우트는 **Predicate(IF: 어떤 요청을)** + **Filter(THEN: 어떤 사전/사후 작업을)** 로 구성됩니다.
@@ -149,6 +187,7 @@ gateway/src/main/resources/application.yml   # 라우팅 규칙 + 라우트별 �
 | 종류 | 적용 범위 | 구현 | 동작 |
 |---|---|---|---|
 | 글로벌 필터 | 모든 라우트 | `GlobalLoggingFilter` (`@Component`) | 요청 ID·메서드·경로와 응답 상태·처리 시간(ms) 로깅 |
+| 기본 필터 (`default-filters`) | 모든 라우트 | `AuthenticationFilter` (`AbstractGatewayFilterFactory`) | JWT 검증 → `X-Member-Id` 추가, 실패 시 401 |
 | 게이트웨이 필터 | `member-service-route` | `AddRequestHeader` (정식 표기) | member로 가는 요청에 `X-Request-Source: gateway-service` 추가 |
 | 게이트웨이 필터 | `member-service-route` | `AddResponseHeader=...` (축약 표기) | 클라이언트 응답에 `X-Response-Source: gateway-service` 추가 |
 
@@ -171,7 +210,10 @@ cd gateway
 ./gradlew test      # MockWebServer로 member를 대체해 라우팅 검증
 ```
 
-- 테스트(`GatewayRoutingTest`)는 Kotest `DescribeSpec` + `WebTestClient`로, 경로가 맞는 요청이 member로 그대로 전달되는지, 필터가 요청/응답 헤더를 추가하는지, 라우트가 없는 경로가 404인지 검증합니다.
+- 테스트는 Kotest `DescribeSpec` + `WebTestClient`로 작성합니다.
+  - `GatewayRoutingTest`: 경로가 맞는 요청이 member로 그대로 전달되는지, 필터가 요청/응답 헤더를 추가하는지, 라우트가 없는 경로가 404인지
+  - `AuthenticationFilterTest`: 유효/누락/형식 오류/위변조/만료 토큰별 통과·401, `X-Member-Id` 전달·위장 차단, 공개 경로 통과
+  - 테스트용 토큰은 `TestTokens`로 생성합니다.
 - MockWebServer 3는 OkHttp 5가 필요해, `build.gradle.kts`에서 Boot가 관리하는 OkHttp 버전(4.x)을 덮어씁니다.
 
 ## member 서비스
@@ -182,7 +224,9 @@ cd gateway
 member/src/main/kotlin/com/example/member
 ├── MemberApplication.kt   # @EnableJpaAuditing
 ├── api/                   # Controller, DTO(+변환 확장 함수), 예외 처리
-├── service/               # 비즈니스 로직
+├── auth/                  # JwtProvider(JWT 발급), PasswordEncoder(BCrypt)
+├── config/                # OpenAPI 설정 (Bearer 인증 스키마)
+├── service/               # 비즈니스 로직 (가입, 로그인, 조회)
 └── domain/                # BaseEntity, Member 엔티티, MemberRepository
 member/src/main/resources/db/migration   # Flyway 마이그레이션 SQL
 ```
@@ -197,13 +241,18 @@ cd member
 DB_URL=jdbc:postgresql://localhost:5433/member ./gradlew bootRun
 ```
 
-DB 접속 정보는 환경변수 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`로 설정합니다. 스키마는 Flyway가 관리하며, Hibernate는 `validate`만 수행합니다.
+DB 접속 정보는 환경변수 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`로, JWT는 `JWT_SECRET`, `JWT_EXPIRATION`(기본 `PT1H`)으로 설정합니다. 스키마는 Flyway가 관리하며, Hibernate는 `validate`만 수행합니다.
 
 ### DB 마이그레이션 (Flyway)
 
 - 마이그레이션 SQL은 서비스가 소유합니다: `member/src/main/resources/db/migration`
 - 애플리케이션 기동 시 Flyway가 미적용 버전을 순서대로 적용하고, 이력은 `flyway_schema_history` 테이블에 남습니다.
-- 스키마 변경은 기존 파일을 수정하지 말고 새 버전 파일을 추가합니다. (예: `V2__add_member_grade.sql`)
+- 스키마 변경은 기존 파일을 수정하지 말고 새 버전 파일을 추가합니다. (예: `V2__add_password_to_members.sql`)
+
+| 버전 | 내용 |
+|---|---|
+| V1 | `members` 테이블 생성 |
+| V2 | `password` 컬럼 추가 (BCrypt 해시) |
 - 이미 적용된 파일을 수정하면 체크섬 불일치로 기동이 실패합니다. 로컬에서 처음부터 다시 만들려면 `make clean && make up`.
 
 ### 테스트
@@ -217,7 +266,7 @@ cd member
 
 | 종류 | 클래스 | 스타일 | 방식 |
 |---|---|---|---|
-| 단위 | `service/MemberServiceTest` | `BehaviorSpec` (Given/When/Then) | MockK로 `MemberRepository` 대체 |
+| 단위 | `service/MemberServiceTest` | `BehaviorSpec` (Given/When/Then) | MockK로 `MemberRepository` 대체 (가입·로그인·조회) |
 | 통합 | `api/MemberControllerTest` | `DescribeSpec` (describe/context/it) | `@SpringBootTest` + MockMvc + PostgreSQL 컨테이너 |
 
 - Kotest 전역 설정은 `src/test/kotlin/io/kotest/provided/ProjectConfig.kt`에 있으며, `SpringExtension`이 스펙 생성자에 스프링 빈을 주입합니다.
@@ -225,19 +274,14 @@ cd member
 
 ### API
 
-| Method | Path | 설명 |
-|---|---|---|
-| POST | `/api/v1/members/join` | 회원 가입 (이메일 중복 시 409) |
-| GET | `/api/v1/members/{memberId}` | 회원 조회 (없으면 404) |
-| GET | `/actuator/health` | 헬스 체크 |
-| GET | `/v3/api-docs` | OpenAPI 스펙 (JSON) |
+| Method | Path | 설명 | 인증 |
+|---|---|---|---|
+| POST | `/api/v1/members/join` | 회원 가입 (이메일 중복 시 409) | 공개 |
+| POST | `/api/v1/members/login` | 로그인, JWT 발급 (불일치 시 401) | 공개 |
+| GET | `/api/v1/members/me` | 내 정보 조회 (`X-Member-Id` 기준) | 필요 |
+| GET | `/api/v1/members/{memberId}` | 회원 조회 (없으면 404) | 필요 |
+| GET | `/actuator/health` | 헬스 체크 | - |
+| GET | `/v3/api-docs` | OpenAPI 스펙 (JSON) | 공개 |
 
-게이트웨이(8080)를 통해 호출합니다. (member 8081로 직접 호출도 가능)
-
-```bash
-curl -X POST http://localhost:8080/api/v1/members/join \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"hong@example.com","name":"홍길동","address":"서울"}'
-
-curl http://localhost:8080/api/v1/members/1
-```
+게이트웨이(8080)를 통해 호출합니다. 호출 예시는 [인증 흐름](#인증-흐름-jwt)을 참고하세요.
+Swagger UI에서는 로그인 API로 받은 `accessToken`을 우측 상단 **Authorize** 버튼에 입력하면 인증이 필요한 API도 "Try it out"으로 호출할 수 있습니다.

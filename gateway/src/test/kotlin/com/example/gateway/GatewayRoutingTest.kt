@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit
 /**
  * 라우팅 테스트: member 서비스 자리에 MockWebServer 를 두고,
  * 게이트웨이가 경로 조건에 맞는 요청을 그대로 전달하는지 검증한다.
+ * (인증이 필요한 경로는 유효한 JWT 를 함께 보낸다. 인증 동작 자체는 AuthenticationFilterTest 에서 검증)
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureWebTestClient
@@ -33,6 +34,7 @@ class GatewayRoutingTest @Autowired constructor(
             )
 
             webTestClient.get().uri("/api/v1/members/1")
+                .header("Authorization", TestTokens.bearer(1L))
                 .exchange()
                 .expectStatus().isOk
                 .expectBody()
@@ -47,6 +49,7 @@ class GatewayRoutingTest @Autowired constructor(
             memberServer.enqueue(MockResponse.Builder().code(200).body("{}").build())
 
             webTestClient.get().uri("/api/v1/members/2")
+                .header("Authorization", TestTokens.bearer(2L))
                 .exchange()
                 .expectStatus().isOk
                 .expectHeader().valueEquals("X-Response-Source", "gateway-service")

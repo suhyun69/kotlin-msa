@@ -16,6 +16,12 @@ spring:
 server:
   port: 8080
 
+# JWT 발급 설정. secret 은 게이트웨이와 반드시 같아야 한다.
+# 기본값은 로컬 개발용. 운영에서는 JWT_SECRET 환경변수로 주입 (05장 Config Server 에서 중앙 관리 예정)
+jwt:
+  secret: ${JWT_SECRET:local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits}
+  expiration: ${JWT_EXPIRATION:PT1H}
+
 management:
   endpoints:
     web:

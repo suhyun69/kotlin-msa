@@ -26,6 +26,7 @@ services:
       DB_URL: jdbc:postgresql://member-db:5432/member
       DB_USERNAME: member
       DB_PASSWORD: member
+      JWT_SECRET: ${JWT_SECRET:-local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits} # 토큰 발급
     ports:
       - "${MEMBER_PORT:-8081}:8080"
 
@@ -35,6 +36,7 @@ services:
       - member
     environment:
       MEMBER_SERVICE_URI: http://member:8080 # compose 네트워크 내부 주소
+      JWT_SECRET: ${JWT_SECRET:-local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits} # 토큰 검증 (member 와 동일)
     ports:
       - "${GATEWAY_PORT:-8080}:8080"
 

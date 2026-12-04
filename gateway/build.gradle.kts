@@ -40,7 +40,10 @@ dependencies {
 	implementation("org.jetbrains.kotlinx:kotlinx-coroutines-reactor")
 	implementation("org.jetbrains.kotlin:kotlin-reflect")
 	implementation("org.jetbrains.kotlin:kotlin-stdlib")
-	// (인증/인가 의존성은 04.03절에서 추가)
+	// JWT 검증 (04.03)
+	implementation("io.jsonwebtoken:jjwt-api:0.13.0")
+	runtimeOnly("io.jsonwebtoken:jjwt-impl:0.13.0")
+	runtimeOnly("io.jsonwebtoken:jjwt-jackson:0.13.0")
 
 	testImplementation("org.springframework.boot:spring-boot-starter-webflux-test")
 	testImplementation("io.kotest:kotest-runner-junit5:$kotestVersion")

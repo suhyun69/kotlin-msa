@@ -18,7 +18,10 @@ class Member(
 
     @Column(nullable = false)
     var address: String,
-    // (패스워드, 회원 등급 등은 추후 다른 장에서 확장)
+
+    @Column(nullable = false)
+    var password: String, // BCrypt 해시 (평문 저장 금지)
+    // (회원 등급 등은 추후 다른 장에서 확장)
 ) : BaseEntity() {
 
     @Id

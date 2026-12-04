@@ -7,7 +7,7 @@ data class JoinMemberRequest(
     val email: String,
     val name: String,
     val address: String,
-    // (패스워드 등은 04장 인증에서 추가)
+    val password: String,
 )
 
 // 회원 정보 응답 DTO
@@ -17,12 +17,26 @@ data class MemberResponse(
     val name: String,
 )
 
-/** DTO -> Entity 변환 */
-fun JoinMemberRequest.toEntity(): Member =
+// 로그인 요청 DTO
+data class LoginRequest(
+    val email: String,
+    val password: String,
+)
+
+// 로그인 응답 DTO: 이후 요청에 'Authorization: Bearer {accessToken}' 으로 사용
+data class LoginResponse(
+    val accessToken: String,
+    val tokenType: String = "Bearer",
+    val expiresIn: Long, // 초 단위
+)
+
+/** DTO -> Entity 변환 (비밀번호는 해시된 값을 받는다) */
+fun JoinMemberRequest.toEntity(encodedPassword: String): Member =
     Member(
         email = this.email,
         name = this.name,
         address = this.address,
+        password = encodedPassword,
     )
 
 /** Entity -> DTO 변환 (저장/조회된 엔티티이므로 id는 null이 아님) */

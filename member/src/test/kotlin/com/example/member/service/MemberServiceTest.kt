@@ -1,23 +1,32 @@
 package com.example.member.service
 
 import com.example.member.api.JoinMemberRequest
+import com.example.member.api.LoginRequest
+import com.example.member.auth.InvalidCredentialsException
+import com.example.member.auth.JwtProvider
 import com.example.member.domain.Member
 import com.example.member.domain.MemberRepository
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.BehaviorSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldNotBeBlank
 import io.mockk.clearMocks
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import io.mockk.verify
 import jakarta.persistence.EntityNotFoundException
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder
 import org.springframework.test.util.ReflectionTestUtils
+import java.time.Duration
 import java.util.Optional
 
 /** 단위 테스트: MemberRepository 를 MockK 로 대체하고 MemberService 로직만 검증한다. */
 class MemberServiceTest : BehaviorSpec({
     val memberRepository = mockk<MemberRepository>()
-    val memberService = MemberService(memberRepository)
+    val passwordEncoder = BCryptPasswordEncoder()
+    val jwtProvider = JwtProvider("test-secret-key-for-unit-tests-must-be-at-least-256-bits", Duration.ofHours(1))
+    val memberService = MemberService(memberRepository, passwordEncoder, jwtProvider)
 
     afterTest {
         clearMocks(memberRepository)
@@ -31,9 +40,11 @@ class MemberServiceTest : BehaviorSpec({
             email = "test@email.com",
             name = "Test User",
             address = "Seoul",
+            password = "password123",
         )
+        val saved = slot<Member>()
         every { memberRepository.findByEmail(request.email) } returns null
-        every { memberRepository.save(any()) } answers { firstArg<Member>().withId(1L) }
+        every { memberRepository.save(capture(saved)) } answers { firstArg<Member>().withId(1L) }
 
         When("회원 가입을 시도하면") {
             val response = memberService.join(request)
@@ -43,13 +54,18 @@ class MemberServiceTest : BehaviorSpec({
                 response.email shouldBe request.email
                 verify(exactly = 1) { memberRepository.save(any()) }
             }
+
+            Then("비밀번호는 평문이 아닌 BCrypt 해시로 저장된다") {
+                (saved.captured.password == request.password) shouldBe false
+                passwordEncoder.matches(request.password, saved.captured.password) shouldBe true
+            }
         }
     }
 
     Given("이미 존재하는 이메일로 회원 가입 요청이 주어졌을 때") {
-        val request = JoinMemberRequest("duplicate@email.com", "Test", "Seoul")
+        val request = JoinMemberRequest("duplicate@email.com", "Test", "Seoul", "password123")
         every { memberRepository.findByEmail(request.email) } returns
-            Member("duplicate@email.com", "Old", "Busan")
+            Member("duplicate@email.com", "Old", "Busan", "hash")
 
         When("회원 가입을 시도하면") {
             Then("IllegalArgumentException 예외가 발생해야 한다") {
@@ -62,10 +78,45 @@ class MemberServiceTest : BehaviorSpec({
         }
     }
 
+    Given("가입된 회원이 있을 때") {
+        val member = Member("login@email.com", "Login", "Seoul", passwordEncoder.encode("password123")!!).withId(5L)
+        // afterTest 에서 Mock 이 초기화되므로, 각 When 시작 전에 다시 정의한다.
+        beforeContainer {
+            every { memberRepository.findByEmail("login@email.com") } returns member
+            every { memberRepository.findByEmail("nobody@email.com") } returns null
+        }
+
+        When("올바른 이메일/비밀번호로 로그인하면") {
+            val response = memberService.login(LoginRequest("login@email.com", "password123"))
+
+            Then("회원 ID 를 subject 로 담은 JWT 가 발급된다") {
+                response.accessToken.shouldNotBeBlank()
+                response.tokenType shouldBe "Bearer"
+                response.expiresIn shouldBe 3600L
+            }
+        }
+
+        When("비밀번호가 틀리면") {
+            Then("InvalidCredentialsException 예외가 발생한다") {
+                shouldThrow<InvalidCredentialsException> {
+                    memberService.login(LoginRequest("login@email.com", "wrong"))
+                }
+            }
+        }
+
+        When("존재하지 않는 이메일이면") {
+            Then("InvalidCredentialsException 예외가 발생한다 (어느 쪽이 틀렸는지 노출하지 않음)") {
+                shouldThrow<InvalidCredentialsException> {
+                    memberService.login(LoginRequest("nobody@email.com", "password123"))
+                }
+            }
+        }
+    }
+
     Given("존재하는 회원 ID 가 주어졌을 때") {
         // findByIdOrNull 은 확장 함수(static)라 모킹 불가 → 내부에서 호출하는 findById 를 모킹
         every { memberRepository.findById(7L) } returns
-            Optional.of(Member("found@email.com", "Found", "Seoul").withId(7L))
+            Optional.of(Member("found@email.com", "Found", "Seoul", "hash").withId(7L))
 
         When("회원을 조회하면") {
             val response = memberService.getMember(7L)

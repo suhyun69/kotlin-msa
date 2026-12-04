@@ -6,6 +6,7 @@ import com.example.member.domain.MemberRepository
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
 import org.springframework.context.annotation.Import
@@ -44,6 +45,7 @@ class MemberControllerTest(
                 email = "integration@email.com",
                 name = "Integration User",
                 address = "Pangyo",
+                password = "password123",
             )
 
             it("200 OK 와 함께 회원 정보를 반환하고, DB 에 저장된다") {
@@ -57,16 +59,58 @@ class MemberControllerTest(
                 savedMember.shouldNotBeNull()
                 savedMember.name shouldBe request.name
                 savedMember.createdAt.shouldNotBeNull() // JPA Auditing 동작 확인
+                savedMember.password shouldNotBe request.password // 해시로 저장
             }
         }
 
         context("이미 가입된 이메일로 요청하면") {
-            val request = JoinMemberRequest("dup@email.com", "Dup", "Seoul")
+            val request = JoinMemberRequest("dup@email.com", "Dup", "Seoul", "password123")
 
             it("409 Conflict 를 반환한다") {
-                memberRepository.save(Member(request.email, "Old", "Busan"))
+                memberRepository.save(Member(request.email, "Old", "Busan", "hash"))
 
                 join(request).andExpect { status { isConflict() } }
+            }
+        }
+    }
+
+    describe("POST /api/v1/members/login") {
+        fun login(email: String, password: String) =
+            mockMvc.post("/api/v1/members/login") {
+                contentType = MediaType.APPLICATION_JSON
+                content = jsonMapper.writeValueAsString(LoginRequest(email, password))
+            }
+
+        context("가입한 이메일/비밀번호로 로그인하면") {
+            it("200 OK 와 함께 accessToken 을 반환한다") {
+                join(JoinMemberRequest("login@email.com", "Login", "Seoul", "password123"))
+                    .andExpect { status { isOk() } }
+
+                login("login@email.com", "password123").andExpect {
+                    status { isOk() }
+                    jsonPath("$.accessToken") { isNotEmpty() }
+                    jsonPath("$.tokenType") { value("Bearer") }
+                }
+            }
+        }
+
+        context("비밀번호가 틀리면") {
+            it("401 Unauthorized 를 반환한다") {
+                join(JoinMemberRequest("login2@email.com", "Login", "Seoul", "password123"))
+                login("login2@email.com", "wrong").andExpect { status { isUnauthorized() } }
+            }
+        }
+    }
+
+    describe("GET /api/v1/members/me") {
+        it("게이트웨이가 넣어준 X-Member-Id 헤더로 회원을 조회한다") {
+            val saved = memberRepository.save(Member("me@email.com", "Me", "Seoul", "hash"))
+
+            mockMvc.get("/api/v1/members/me") {
+                header("X-Member-Id", saved.id!!)
+            }.andExpect {
+                status { isOk() }
+                jsonPath("$.email") { value("me@email.com") }
             }
         }
     }
@@ -74,7 +118,7 @@ class MemberControllerTest(
     describe("GET /api/v1/members/{memberId}") {
         context("존재하는 회원 ID 로 요청하면") {
             it("200 OK 와 함께 회원 정보를 반환한다") {
-                val saved = memberRepository.save(Member("get@email.com", "Get User", "Seoul"))
+                val saved = memberRepository.save(Member("get@email.com", "Get User", "Seoul", "hash"))
 
                 mockMvc.get("/api/v1/members/${saved.id}").andExpect {
                     status { isOk() }
@@ -98,6 +142,8 @@ class MemberControllerTest(
                 jsonPath("$.servers[0].url") { value("/") }
                 jsonPath("$.paths['/api/v1/members/join'].post") { exists() }
                 jsonPath("$.paths['/api/v1/members/{memberId}'].get") { exists() }
+                jsonPath("$.paths['/api/v1/members/login'].post") { exists() }
+                jsonPath("$.components.securitySchemes.bearerAuth.scheme") { value("bearer") }
             }
         }
     }

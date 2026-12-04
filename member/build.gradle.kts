@@ -35,6 +35,12 @@ dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-flyway")
 	implementation("org.flywaydb:flyway-database-postgresql")
 	runtimeOnly("org.postgresql:postgresql")
+	// 비밀번호 해시(BCrypt) - Spring Security 전체가 아닌 crypto 모듈만 사용
+	implementation("org.springframework.security:spring-security-crypto")
+	// JWT 발급 (게이트웨이와 같은 비밀 키 사용)
+	implementation("io.jsonwebtoken:jjwt-api:0.13.0")
+	runtimeOnly("io.jsonwebtoken:jjwt-impl:0.13.0")
+	runtimeOnly("io.jsonwebtoken:jjwt-jackson:0.13.0")
 	// OpenAPI 스펙(/v3/api-docs) 생성. UI는 게이트웨이의 Swagger UI에서 통합 제공
 	implementation("org.springdoc:springdoc-openapi-starter-webmvc-api:3.2.1")
 	testImplementation("org.springframework.boot:spring-boot-starter-actuator-test")
