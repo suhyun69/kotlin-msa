@@ -3,13 +3,16 @@ package com.example.member.service
 import com.example.member.api.JoinMemberRequest
 import com.example.member.api.LoginRequest
 import com.example.member.api.LoginResponse
+import com.example.member.api.AdminMemberResponse
 import com.example.member.api.MemberResponse
 import com.example.member.api.toEntity
+import com.example.member.api.toAdminResponse
 import com.example.member.api.toResponse
 import com.example.member.auth.InvalidCredentialsException
 import com.example.member.auth.JwtProvider
 import com.example.member.domain.MemberRepository
 import jakarta.persistence.EntityNotFoundException
+import org.springframework.data.domain.Sort
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.stereotype.Service
@@ -40,10 +43,14 @@ class MemberService(
             throw InvalidCredentialsException()
         }
         return LoginResponse(
-            accessToken = jwtProvider.createToken(member.id!!),
+            accessToken = jwtProvider.createToken(member.id!!, member.roles),
             expiresIn = jwtProvider.expiresInSeconds,
         )
     }
+
+    /** 전체 회원 목록 (관리자용). 역할 검사는 게이트웨이에서 1차로 수행한다. */
+    fun getAllMembers(): List<AdminMemberResponse> =
+        memberRepository.findAll(Sort.by("id")).map { it.toAdminResponse() }
 
     fun getMember(memberId: Long): MemberResponse {
         val member = memberRepository.findByIdOrNull(memberId)

@@ -3,6 +3,7 @@ package com.example.member.api
 import com.example.member.TestcontainersConfiguration
 import com.example.member.domain.Member
 import com.example.member.domain.MemberRepository
+import com.example.member.domain.Role
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -111,6 +112,25 @@ class MemberControllerTest(
             }.andExpect {
                 status { isOk() }
                 jsonPath("$.email") { value("me@email.com") }
+            }
+        }
+    }
+
+    describe("GET /api/v1/admin/members") {
+        it("전체 회원 목록을 역할과 함께 반환한다 (역할 검사는 게이트웨이 담당)") {
+            memberRepository.save(Member("user@email.com", "User", "Seoul", "hash"))
+            memberRepository.save(
+                Member("admin@email.com", "Admin", "Seoul", "hash", roles = mutableSetOf(Role.USER, Role.ADMIN)),
+            )
+
+            mockMvc.get("/api/v1/admin/members").andExpect {
+                status { isOk() }
+                jsonPath("$.length()") { value(2) }
+                jsonPath("$[0].email") { value("user@email.com") }
+                jsonPath("$[0].roles.length()") { value(1) }
+                jsonPath("$[0].roles[0]") { value("USER") }
+                jsonPath("$[1].roles.length()") { value(2) }
+                jsonPath("$[1].roles[0]") { value("ADMIN") }
             }
         }
     }

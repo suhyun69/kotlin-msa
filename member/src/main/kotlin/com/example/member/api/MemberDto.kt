@@ -1,6 +1,7 @@
 package com.example.member.api
 
 import com.example.member.domain.Member
+import java.time.LocalDateTime
 
 // 회원 가입 요청 DTO
 data class JoinMemberRequest(
@@ -15,6 +16,15 @@ data class MemberResponse(
     val id: Long,
     val email: String,
     val name: String,
+)
+
+// 관리자용 회원 정보 응답 DTO
+data class AdminMemberResponse(
+    val id: Long,
+    val email: String,
+    val name: String,
+    val roles: List<String>,
+    val createdAt: LocalDateTime?,
 )
 
 // 로그인 요청 DTO
@@ -45,4 +55,14 @@ fun Member.toResponse(): MemberResponse =
         id = this.id!!,
         email = this.email,
         name = this.name,
+    )
+
+/** Entity -> 관리자용 DTO 변환 */
+fun Member.toAdminResponse(): AdminMemberResponse =
+    AdminMemberResponse(
+        id = this.id!!,
+        email = this.email,
+        name = this.name,
+        roles = this.roles.map { it.name }.sorted(),
+        createdAt = this.createdAt,
     )

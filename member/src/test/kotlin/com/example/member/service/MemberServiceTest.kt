@@ -6,6 +6,9 @@ import com.example.member.auth.InvalidCredentialsException
 import com.example.member.auth.JwtProvider
 import com.example.member.domain.Member
 import com.example.member.domain.MemberRepository
+import com.example.member.domain.Role
+import io.jsonwebtoken.Jwts
+import io.jsonwebtoken.security.Keys
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.BehaviorSpec
 import io.kotest.matchers.shouldBe
@@ -22,10 +25,12 @@ import java.time.Duration
 import java.util.Optional
 
 /** 단위 테스트: MemberRepository 를 MockK 로 대체하고 MemberService 로직만 검증한다. */
+private const val SECRET = "test-secret-key-for-unit-tests-must-be-at-least-256-bits"
+
 class MemberServiceTest : BehaviorSpec({
     val memberRepository = mockk<MemberRepository>()
     val passwordEncoder = BCryptPasswordEncoder()
-    val jwtProvider = JwtProvider("test-secret-key-for-unit-tests-must-be-at-least-256-bits", Duration.ofHours(1))
+    val jwtProvider = JwtProvider(SECRET, Duration.ofHours(1))
     val memberService = MemberService(memberRepository, passwordEncoder, jwtProvider)
 
     afterTest {
@@ -55,6 +60,10 @@ class MemberServiceTest : BehaviorSpec({
                 verify(exactly = 1) { memberRepository.save(any()) }
             }
 
+            Then("가입한 회원은 USER 역할만 가진다") {
+                saved.captured.roles shouldBe mutableSetOf(Role.USER)
+            }
+
             Then("비밀번호는 평문이 아닌 BCrypt 해시로 저장된다") {
                 (saved.captured.password == request.password) shouldBe false
                 passwordEncoder.matches(request.password, saved.captured.password) shouldBe true
@@ -79,7 +88,10 @@ class MemberServiceTest : BehaviorSpec({
     }
 
     Given("가입된 회원이 있을 때") {
-        val member = Member("login@email.com", "Login", "Seoul", passwordEncoder.encode("password123")!!).withId(5L)
+        val member = Member(
+            "login@email.com", "Login", "Seoul", passwordEncoder.encode("password123")!!,
+            roles = mutableSetOf(Role.USER, Role.ADMIN),
+        ).withId(5L)
         // afterTest 에서 Mock 이 초기화되므로, 각 When 시작 전에 다시 정의한다.
         beforeContainer {
             every { memberRepository.findByEmail("login@email.com") } returns member
@@ -89,10 +101,15 @@ class MemberServiceTest : BehaviorSpec({
         When("올바른 이메일/비밀번호로 로그인하면") {
             val response = memberService.login(LoginRequest("login@email.com", "password123"))
 
-            Then("회원 ID 를 subject 로 담은 JWT 가 발급된다") {
+            Then("회원 ID 를 subject 로, 역할을 roles 클레임으로 담은 JWT 가 발급된다") {
                 response.accessToken.shouldNotBeBlank()
                 response.tokenType shouldBe "Bearer"
                 response.expiresIn shouldBe 3600L
+
+                val claims = Jwts.parser().verifyWith(Keys.hmacShaKeyFor(SECRET.toByteArray())).build()
+                    .parseSignedClaims(response.accessToken).payload
+                claims.subject shouldBe "5"
+                claims["roles"] shouldBe listOf("ADMIN", "USER")
             }
         }
 

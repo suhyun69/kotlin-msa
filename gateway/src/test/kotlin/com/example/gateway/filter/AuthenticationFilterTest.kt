@@ -89,6 +89,46 @@ class AuthenticationFilterTest @Autowired constructor(
         }
     }
 
+    describe("역할 기반 인가 (security.required-roles)") {
+        fun getAdminMembers(authorization: String) =
+            webTestClient.get().uri("/api/v1/admin/members")
+                .header("Authorization", authorization)
+                .exchange()
+
+        it("ADMIN 역할이 있으면 /api/v1/admin/** 를 통과한다") {
+            enqueueOk()
+
+            getAdminMembers(TestTokens.bearer(1L, "USER", "ADMIN")).expectStatus().isOk
+
+            val recorded = memberServer.takeRequest(5, TimeUnit.SECONDS)!!
+            recorded.url.encodedPath shouldBe "/api/v1/admin/members"
+            recorded.headers["X-Member-Id"] shouldBe "1"
+        }
+
+        it("USER 역할만 있으면 /api/v1/admin/** 는 403") {
+            getAdminMembers(TestTokens.bearer(2L, "USER"))
+                .expectStatus().isForbidden
+                .expectBody().jsonPath("$.status").isEqualTo(403)
+            assertNotForwarded()
+        }
+
+        it("roles 클레임이 없는 토큰이면 /api/v1/admin/** 는 403") {
+            getAdminMembers("Bearer ${TestTokens.token("3", roles = null)}").expectStatus().isForbidden
+            assertNotForwarded()
+        }
+
+        it("토큰이 없으면 역할 검사 전에 401") {
+            webTestClient.get().uri("/api/v1/admin/members").exchange().expectStatus().isUnauthorized
+            assertNotForwarded()
+        }
+
+        it("역할 규칙이 없는 경로는 인증만 되면 통과한다 (roles 클레임 없어도)") {
+            enqueueOk()
+            getMember("Bearer ${TestTokens.token("4", roles = null)}").expectStatus().isOk
+            memberServer.takeRequest(5, TimeUnit.SECONDS)!!
+        }
+    }
+
     describe("공개 경로") {
         it("회원 가입은 토큰 없이 통과한다") {
             enqueueOk()

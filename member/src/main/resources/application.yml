@@ -22,6 +22,11 @@ jwt:
   secret: ${JWT_SECRET:local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits}
   expiration: ${JWT_EXPIRATION:PT1H}
 
+# 기동 시 생성할 관리자(ADMIN) 계정. 비어 있으면 생성하지 않는다. (docker compose 에서 로컬 개발용 값 주입)
+admin:
+  email: ${ADMIN_EMAIL:}
+  password: ${ADMIN_PASSWORD:}
+
 management:
   endpoints:
     web:

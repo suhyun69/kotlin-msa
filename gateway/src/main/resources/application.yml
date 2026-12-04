@@ -20,7 +20,7 @@ spring:
               # 로컬 기본값 localhost:8081, docker compose에서는 http://member:8080 주입
               uri: ${MEMBER_SERVICE_URI:http://localhost:8081}
               predicates:
-                - Path=/api/v1/members/**
+                - Path=/api/v1/members/**, /api/v1/admin/members/**
               # 라우트 전용 필터 (게이트웨이 필터)
               filters:
                 # 정식 표기: name + args
@@ -45,6 +45,20 @@ spring:
 # 기본값은 로컬 개발용. 운영에서는 JWT_SECRET 환경변수로 주입 (05장 Config Server 에서 중앙 관리 예정)
 jwt:
   secret: ${JWT_SECRET:local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits}
+
+# 인증/인가 설정 (AuthenticationFilter)
+security:
+  # 토큰 없이 통과시킬 경로
+  public-paths:
+    - /api/v1/members/join
+    - /api/v1/members/login
+    - /*/v3/api-docs # 각 서비스 OpenAPI 문서 (Swagger UI)
+  # 경로별 필요 역할 (위에서부터 처음 일치하는 규칙 적용, 명시되지 않은 경로는 인증만 되면 통과)
+  required-roles:
+    - path: /api/v1/admin/**
+      role: ADMIN
+    - path: /api/v1/orders/**
+      role: USER
 
 # Swagger UI: http://localhost:8080/swagger-ui.html
 springdoc:

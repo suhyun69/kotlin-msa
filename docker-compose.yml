@@ -27,6 +27,9 @@ services:
       DB_USERNAME: member
       DB_PASSWORD: member
       JWT_SECRET: ${JWT_SECRET:-local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits} # 토큰 발급
+      # 기동 시 생성할 관리자 계정 (로컬 개발용 기본값)
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin1234}
     ports:
       - "${MEMBER_PORT:-8081}:8080"
 

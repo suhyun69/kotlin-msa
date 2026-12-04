@@ -15,7 +15,7 @@ import javax.crypto.SecretKey
 @Component
 class JwtUtil(@Value("\${jwt.secret}") secret: String) {
 
-    // application.yml 의 secret 값을 HS256 알고리즘에 맞는 SecretKey 객체로 변환
+    // application.yml 의 secret 값을 HMAC-SHA 알고리즘에 맞는 SecretKey 객체로 변환
     private val secretKey: SecretKey = Keys.hmacShaKeyFor(secret.toByteArray(StandardCharsets.UTF_8))
 
     /**
@@ -30,8 +30,21 @@ class JwtUtil(@Value("\${jwt.secret}") secret: String) {
             .payload
 
     /** 토큰에서 회원 ID(subject) 추출 */
-    fun getMemberId(token: String): Long = getAllClaims(token).subject.toLong()
+    fun getMemberId(token: String): Long = memberIdOf(getAllClaims(token))
+
+    /** 토큰에서 역할(roles) 정보 추출. 클레임이 없으면 빈 목록 */
+    fun getRoles(token: String): List<String> = rolesOf(getAllClaims(token))
 
     /** 토큰 만료 여부 확인 (만료된 토큰은 파싱 단계에서 예외가 나므로 보조용) */
     fun isTokenExpired(token: String): Boolean = getAllClaims(token).expiration.before(Date())
+
+    // 한 번 파싱한 Claims 에서 꺼내 쓰기 위한 헬퍼 (필터에서 서명 검증을 한 번만 하도록)
+    fun memberIdOf(claims: Claims): Long = claims.subject.toLong()
+
+    fun rolesOf(claims: Claims): List<String> =
+        (claims[ROLES_CLAIM] as? List<*>)?.map { it.toString() } ?: emptyList()
+
+    companion object {
+        const val ROLES_CLAIM = "roles"
+    }
 }
