@@ -89,4 +89,16 @@ class MemberControllerTest(
             }
         }
     }
+
+    describe("GET /v3/api-docs") {
+        it("회원 API 의 OpenAPI 스펙을 반환한다") {
+            mockMvc.get("/v3/api-docs").andExpect {
+                status { isOk() }
+                jsonPath("$.info.title") { value("Member API") }
+                jsonPath("$.servers[0].url") { value("/") }
+                jsonPath("$.paths['/api/v1/members/join'].post") { exists() }
+                jsonPath("$.paths['/api/v1/members/{memberId}'].get") { exists() }
+            }
+        }
+    }
 })

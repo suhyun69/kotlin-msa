@@ -34,6 +34,8 @@ dependencies {
 	// 주의: spring-boot-starter-webmvc(Tomcat)와 함께 추가하면 안 된다.
 	implementation("org.springframework.cloud:spring-cloud-starter-gateway-server-webflux")
 	implementation("org.springframework.boot:spring-boot-starter-actuator")
+	// Swagger UI: 각 서비스의 OpenAPI 문서를 게이트웨이에서 통합 제공
+	implementation("org.springdoc:springdoc-openapi-starter-webflux-ui:3.2.1")
 	// 코루틴과 Reactor 연동 (향후 사용)
 	implementation("org.jetbrains.kotlinx:kotlinx-coroutines-reactor")
 	implementation("org.jetbrains.kotlin:kotlin-reflect")

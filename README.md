@@ -25,6 +25,7 @@
 - PostgreSQL 17, Flyway
 - Gradle 9.9 (Kotlin DSL)
 - Docker Compose
+- API 문서: springdoc-openapi 3 (Swagger UI)
 - 테스트: Kotest 6, MockK, Testcontainers
 
 ## 프로젝트 구조
@@ -110,6 +111,16 @@ GATEWAY_PORT=9000 make up
 | 미래 서비스 라우트 | product/order 라우트 미리 등록 | 서비스 생성 시 추가 | 없는 서비스로 라우팅하면 오류만 발생 |
 | 호스트 포트 | DB 5432 | DB 5433 | 로컬 다른 프로젝트와 충돌 회피 |
 
+## API 문서 (Swagger UI)
+
+`make up` 후 게이트웨이의 Swagger UI에서 모든 서비스의 API 문서를 볼 수 있습니다.
+
+- Swagger UI: http://localhost:8080/swagger-ui.html (상단 "Select a definition"에서 서비스 선택)
+- 각 서비스는 `springdoc-openapi-starter-webmvc-api`로 `/v3/api-docs`(스펙 JSON)만 제공하고, UI는 게이트웨이(`springdoc-openapi-starter-webflux-ui`)가 통합 제공합니다.
+- 게이트웨이는 `/{서비스}/v3/api-docs` 경로를 각 서비스의 `/v3/api-docs`로 라우팅합니다. (예: `/member/v3/api-docs`)
+- 서비스 스펙의 서버 주소를 상대 경로(`/`)로 두어, "Try it out" 요청도 게이트웨이를 거쳐 전달됩니다.
+- 새 서비스를 추가할 때: 서비스에 springdoc 의존성 추가 → 게이트웨이에 문서 라우트 + `springdoc.swagger-ui.urls` 항목 추가
+
 ## gateway 서비스
 
 Spring Cloud Gateway(WebFlux/Netty 기반, 논블로킹)로 경로별 라우팅을 수행합니다. `spring-boot-starter-webmvc`(Tomcat)와 함께 쓰면 충돌하므로 넣지 않습니다.
@@ -125,6 +136,7 @@ gateway/src/main/resources/application.yml   # 라우팅 규칙
 | 라우트 ID | 경로 | 대상 |
 |---|---|---|
 | `member-service-route` | `/api/v1/members/**` | `${MEMBER_SERVICE_URI}` (기본 `http://localhost:8081`, compose에서는 `http://member:8080`) |
+| `member-api-docs-route` | `/member/v3/api-docs` | member의 `/v3/api-docs` (`RewritePath`) |
 
 - 지금은 대상 주소를 고정해 두고, 05장에서 서비스 디스커버리(`lb://MEMBER-SERVICE`)로 바꿉니다.
 - 다른 서비스 라우트는 해당 서비스를 만들 때 추가합니다.
@@ -197,6 +209,7 @@ cd member
 | POST | `/api/v1/members/join` | 회원 가입 (이메일 중복 시 409) |
 | GET | `/api/v1/members/{memberId}` | 회원 조회 (없으면 404) |
 | GET | `/actuator/health` | 헬스 체크 |
+| GET | `/v3/api-docs` | OpenAPI 스펙 (JSON) |
 
 게이트웨이(8080)를 통해 호출합니다. (member 8081로 직접 호출도 가능)
 

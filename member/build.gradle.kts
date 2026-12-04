@@ -35,6 +35,8 @@ dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-flyway")
 	implementation("org.flywaydb:flyway-database-postgresql")
 	runtimeOnly("org.postgresql:postgresql")
+	// OpenAPI 스펙(/v3/api-docs) 생성. UI는 게이트웨이의 Swagger UI에서 통합 제공
+	implementation("org.springdoc:springdoc-openapi-starter-webmvc-api:3.2.1")
 	testImplementation("org.springframework.boot:spring-boot-starter-actuator-test")
 	testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
 	// 통합 테스트용 PostgreSQL 컨테이너

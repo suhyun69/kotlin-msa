@@ -44,6 +44,36 @@ class GatewayRoutingTest @Autowired constructor(
         }
     }
 
+    describe("OpenAPI 문서") {
+        it("/member/v3/api-docs 를 member 의 /v3/api-docs 로 전달한다") {
+            memberServer.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .addHeader("Content-Type", "application/json")
+                    .body("""{"openapi":"3.1.0","info":{"title":"Member API"}}""")
+                    .build(),
+            )
+
+            webTestClient.get().uri("/member/v3/api-docs")
+                .exchange()
+                .expectStatus().isOk
+                .expectBody()
+                .jsonPath("$.info.title").isEqualTo("Member API")
+
+            val recorded = memberServer.takeRequest(5, TimeUnit.SECONDS)!!
+            recorded.url.encodedPath shouldBe "/v3/api-docs"
+        }
+
+        it("Swagger UI 설정에 member 문서가 등록되어 있다") {
+            webTestClient.get().uri("/v3/api-docs/swagger-config")
+                .exchange()
+                .expectStatus().isOk
+                .expectBody()
+                .jsonPath("$.urls[0].name").isEqualTo("member")
+                .jsonPath("$.urls[0].url").isEqualTo("/member/v3/api-docs")
+        }
+    }
+
     describe("라우트가 없는 경로") {
         it("404 를 반환한다") {
             webTestClient.get().uri("/api/v1/unknown")

@@ -19,6 +19,23 @@ spring:
                 - Path=/api/v1/members/**
             # (product/order 라우트는 해당 서비스를 만들 때 추가)
 
+            # --- API 문서 라우트: /{서비스}/v3/api-docs → 서비스의 /v3/api-docs ---
+            # (게이트웨이 자신의 /v3/api-docs 와 겹치지 않도록 서비스명 prefix 사용)
+            - id: member-api-docs-route
+              uri: ${MEMBER_SERVICE_URI:http://localhost:8081}
+              predicates:
+                - Path=/member/v3/api-docs
+              filters:
+                - RewritePath=/member/v3/api-docs, /v3/api-docs
+
+# Swagger UI: http://localhost:8080/swagger-ui.html
+springdoc:
+  swagger-ui:
+    urls:
+      - name: member
+        url: /member/v3/api-docs
+    urls-primary-name: member
+
 management:
   endpoints:
     web:
