@@ -4,6 +4,7 @@ import com.example.member.domain.Role
 import io.jsonwebtoken.Jwts
 import io.jsonwebtoken.security.Keys
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.cloud.context.config.annotation.RefreshScope
 import org.springframework.stereotype.Component
 import java.nio.charset.StandardCharsets
 import java.time.Duration
@@ -13,7 +14,11 @@ import javax.crypto.SecretKey
 /**
  * JWT 발급기. subject 에 회원 ID, 커스텀 클레임 'roles' 에 역할 목록을 담는다.
  * 게이트웨이(JwtUtil)와 같은 비밀 키(jwt.secret)를 사용해야 검증이 통과한다.
+ *
+ * @RefreshScope: /actuator/refresh 후 다음 사용 시점에 새 설정(jwt.secret, jwt.expiration)으로 다시 생성된다.
+ * (@Value 로 주입받은 값은 일반 빈에서는 기동 시 한 번만 읽힌다)
  */
+@RefreshScope
 @Component
 class JwtProvider(
     @Value("\${jwt.secret}") secret: String,

@@ -30,4 +30,5 @@ management:
   endpoints:
     web:
       exposure:
-        include: health, info
+        # refresh: POST /actuator/refresh 로 재시작 없이 설정 다시 받아오기 (05.04 동적 리프레시)
+        include: health, info, refresh

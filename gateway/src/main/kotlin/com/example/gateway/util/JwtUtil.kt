@@ -4,6 +4,7 @@ import io.jsonwebtoken.Claims
 import io.jsonwebtoken.Jwts
 import io.jsonwebtoken.security.Keys
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.cloud.context.config.annotation.RefreshScope
 import org.springframework.stereotype.Component
 import java.nio.charset.StandardCharsets
 import java.util.Date
@@ -11,7 +12,9 @@ import javax.crypto.SecretKey
 
 /**
  * JWT 검증 유틸리티. member 서비스(JwtProvider)와 같은 비밀 키(jwt.secret)로 서명을 검증한다.
+ * @RefreshScope: /actuator/refresh 후 새 jwt.secret 으로 다시 생성된다. (비밀 키 교체)
  */
+@RefreshScope
 @Component
 class JwtUtil(@Value("\${jwt.secret}") secret: String) {
 

@@ -8,8 +8,8 @@
 
 | 서비스 | 경로 | 설명 | 상태 |
 |---|---|---|---|
-| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 03절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정) |
-| member | [`member/`](member) | 회원 API | 05장 03절 (역할, 관리자 API, Consul 등록, 중앙 설정) |
+| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 04절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시) |
+| member | [`member/`](member) | 회원 API | 05장 04절 (역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시) |
 | config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) | 05장 03절 |
 | consul | `docker-compose.yml` | 서비스 디스커버리 (HashiCorp Consul) | 05장 02절 |
 
@@ -119,6 +119,7 @@ kotlin-msa/
 | 05.01 | Netflix Eureka 서비스 등록·조회 | 건너뜀 (05.02의 Consul로 바로 구성) |
 | [05.02](https://wikidocs.net/298438) | HashiCorp Consul 서비스 디스커버리 | gateway, member, consul |
 | [05.03](https://wikidocs.net/298436) | Spring Cloud Config Server 중앙 설정 관리 | config-service, gateway, member |
+| [05.04](https://wikidocs.net/298437) | 설정 형상 관리, 동적 리프레시(`/actuator/refresh`) | gateway, member, config-repo |
 
 ## 빠른 시작
 
@@ -207,6 +208,10 @@ GATEWAY_PORT=9000 make up
 | 공통 설정 | Eureka 주소 | Consul 설정, `jwt.secret`, actuator 노출 | 이 프로젝트의 실제 공통 설정 |
 | Config Server 등록 | Eureka | Consul | 05.02에서 Consul 사용 |
 | 클라이언트 테스트 | - | Config Client를 끄고 `config-repo` 파일을 `spring.config.import: file:../config-service/...`로 직접 읽음 | Config Server 없이 실제 중앙 설정으로 테스트 |
+| 설정 형상 관리 | 설정 전용 Git 저장소의 커밋 이력 | 이 프로젝트 저장소의 커밋 이력 (`config-repo/`도 같은 저장소) | 별도 Git 저장소를 쓰지 않음 |
+| 리프레시 예시 | `member.greeting` + `@RefreshScope` | member `jwt.expiration`(`JwtProvider` `@RefreshScope`), gateway `security.*`·`jwt.secret`·라우트 | 실제로 쓰는 설정으로 확인 |
+| 게이트웨이 보안 설정 | - | `SecurityProperties`를 setter 바인딩(`var`)으로 바꾸고, 필터가 요청마다 읽음 | 생성자 바인딩(불변)이나 생성자에서 미리 파싱하면 리프레시가 반영되지 않음 |
+| Spring Cloud Bus | Kafka로 리프레시 이벤트 전파 | 생략 (인스턴스별 `/actuator/refresh` 호출) | 아직 메시지 브로커가 없음 (07~08장 Kafka 이후) |
 
 ## API 문서 (Swagger UI)
 
@@ -233,13 +238,41 @@ config-service/src/main/resources/config-repo/
 - 클라이언트는 기동 시 `GET /{spring.application.name}/default`로 설정을 받습니다. 우선순위는 `{서비스명}.yml` > `application.yml`(공통)입니다.
 - `${DB_URL:...}` 같은 플레이스홀더는 Config Server가 해석하지 않고 그대로 내려주며, 각 클라이언트가 자신의 환경변수로 해석합니다. 그래서 compose의 서비스별 환경변수(`DB_URL`, `CONSUL_HOST` 등)는 그대로 동작합니다.
 - 클라이언트는 `fail-fast: true`라서 Config Server에 연결하지 못하면 기동에 실패합니다. (compose에서는 config-service 헬스 체크 통과 후 기동)
-- 설정 위치: 기본은 jar 안의 `classpath:/config-repo/`, compose에서는 같은 폴더를 볼륨으로 마운트해 `file:/config-repo/`를 사용합니다. 파일을 고친 뒤 해당 서비스를 재시작하면 반영됩니다. (실행 중 반영은 05.04 동적 리프레시)
+- 설정 위치: 기본은 jar 안의 `classpath:/config-repo/`, compose에서는 같은 폴더를 볼륨으로 마운트해 `file:/config-repo/`를 사용합니다. 파일을 고친 뒤 해당 서비스에 `POST /actuator/refresh`를 보내면 재시작 없이 반영됩니다. (아래 동적 리프레시 참고)
 
 ```bash
 curl -s localhost:8888/member-service/default    # member가 받는 설정 (전용 + 공통)
 curl -s localhost:8888/gateway-service/default   # gateway가 받는 설정
-docker compose restart member                    # config-repo 수정 후 반영
+curl -X POST localhost:8081/actuator/refresh    # config-repo 수정 후 member에 반영 (재시작 없이)
 ```
+
+### 동적 리프레시 (`/actuator/refresh`)
+
+config-service는 클라이언트가 기동할 때만 설정을 내려주므로, 파일을 고쳐도 실행 중인 서비스는 알지 못합니다. 각 서비스에 `POST /actuator/refresh`를 보내면 config-service에서 설정을 다시 받아 재시작 없이 적용하고, 바뀐 설정 키 목록을 응답합니다.
+
+| 서비스 | 리프레시로 바뀌는 것 | 방식 |
+|---|---|---|
+| member | `jwt.expiration`, `jwt.secret` | `JwtProvider`에 `@RefreshScope` → 다음 사용 시 새 설정으로 다시 생성 |
+| gateway | `security.public-paths`, `security.required-roles` | `@ConfigurationProperties` 재바인딩 → `AuthenticationFilter`가 요청마다 최신 값 사용 |
+| gateway | `jwt.secret` | `JwtUtil`에 `@RefreshScope` |
+| gateway | 라우트·필터·재시도·타임아웃 | Spring Cloud Gateway가 리프레시 시 라우트를 다시 불러옴 |
+
+```bash
+# 예: member의 토큰 만료 시간을 1시간 → 2시간으로
+#   config-repo/member-service.yml 에서 JWT_EXPIRATION:PT1H → PT2H 수정 후
+curl -X POST localhost:8081/actuator/refresh     # → ["jwt.expiration"]
+# 이후 로그인 응답의 expiresIn 이 3600 → 7200
+
+# 예: gateway에 역할 규칙 추가 (config-repo/gateway-service.yml 의 security.required-roles 수정 후)
+curl -X POST localhost:8080/actuator/refresh     # → 바뀐 security.* 키 목록
+```
+
+- `@Value`로 주입한 값은 일반 빈에서 기동 시 한 번만 읽히므로, 리프레시가 필요한 빈에는 `@RefreshScope`를 붙입니다. `@ConfigurationProperties`는 setter 바인딩이면 자동으로 다시 바인딩됩니다.
+- DB 접속 정보, 포트처럼 기동 시에만 쓰이는 설정은 리프레시로 바뀌지 않으며 재시작이 필요합니다.
+- 인스턴스가 여러 대면 각각 호출해야 합니다. 한 번의 호출로 모든 인스턴스에 전파하는 Spring Cloud Bus는 메시지 브로커(Kafka)가 필요해 나중으로 미룹니다.
+- 설정 변경 이력은 이 저장소의 Git 커밋으로 남으며, 잘못된 변경은 `git revert` 후 리프레시하면 됩니다.
+
+> 주의: `/actuator/refresh`는 인증 없이 열려 있습니다. 특히 게이트웨이(8080)는 외부에 노출되는 포트라 누구나 리프레시를 일으킬 수 있습니다. 운영에서는 actuator를 별도 관리 포트(`management.server.port`)로 분리하거나 인증을 걸어야 합니다.
 
 > 주의: Config Server는 인증 없이 `jwt.secret` 같은 민감한 값을 그대로 응답합니다. 로컬 개발용이며, 운영에서는 Config Server를 외부에 노출하지 않고 인증·암호화(`{cipher}`)나 Vault 등을 함께 사용해야 합니다.
 
@@ -345,6 +378,7 @@ docker compose up -d consul config-service   # 서비스 디스커버리 + 중�
   - `GatewayRoutingTest`: 경로가 맞는 요청이 member로 그대로 전달되는지, 필터가 요청/응답 헤더를 추가하는지, 라우트가 없는 경로가 404인지
   - `AuthenticationFilterTest`: 유효/누락/형식 오류/위변조/만료 토큰별 통과·401, 역할별 통과·403, `X-Member-Id` 전달·위장 차단, 공개 경로 통과
   - `GatewayResilienceTest`: 503 후 성공 시 재시도로 200, 계속 실패 시 총 4번 시도, 502/504 재시도, 500·POST는 재시도 안 함, 응답 지연 시 504, GET 타임아웃 재시도 (응답 타임아웃을 300ms로 낮춰 실행)
+  - `ConfigRefreshTest`: 실행 중 역할 규칙 추가 후 리프레시하면 200 → 403, 비밀 키 교체 후 리프레시하면 이전 키 토큰 401·새 키 토큰 통과 (Config Server 대신 Environment에 직접 값을 넣고 `/actuator/refresh`와 같은 재바인딩·`@RefreshScope` 갱신 수행)
   - 테스트용 토큰은 `TestTokens`로 생성합니다.
   - 테스트에서는 Config Client와 Consul을 끄고(`src/test/resources/config/application.yml`), config-service의 `config-repo` 파일을 직접 읽어 실제 중앙 설정으로 테스트합니다. 또 `spring.cloud.discovery.client.simple.instances.member-service[0].uri`로 MockWebServer 주소를 등록해 `lb://member-service` 라우팅을 그대로 검증합니다.
 - MockWebServer 3는 OkHttp 5가 필요해, `build.gradle.kts`에서 Boot가 관리하는 OkHttp 버전(4.x)을 덮어씁니다.
@@ -403,6 +437,7 @@ cd member
 | 단위 | `service/MemberServiceTest` | `BehaviorSpec` (Given/When/Then) | MockK로 `MemberRepository` 대체 (가입·로그인·조회, roles 클레임) |
 | 단위 | `auth/AdminInitializerTest` | `DescribeSpec` | 관리자 계정 생성/중복 생략/미설정 시 생략 |
 | 통합 | `api/MemberControllerTest` | `DescribeSpec` (describe/context/it) | `@SpringBootTest` + MockMvc + PostgreSQL 컨테이너 |
+| 통합 | `auth/JwtProviderRefreshTest` | `DescribeSpec` | `jwt.expiration`을 바꾸고 리프레시하면 로그인 응답의 `expiresIn`이 3600 → 7200 |
 
 - Kotest 전역 설정은 `src/test/kotlin/io/kotest/provided/ProjectConfig.kt`에 있으며, `SpringExtension`이 스펙 생성자에 스프링 빈을 주입합니다.
 - Kotlin 확장 함수(`findByIdOrNull` 등)는 MockK로 직접 모킹할 수 없으므로, 내부에서 호출되는 `findById`를 모킹합니다.
