@@ -33,6 +33,8 @@ dependencies {
 	// Spring Cloud Gateway (WebFlux + Netty 기반, 논블로킹)
 	// 주의: spring-boot-starter-webmvc(Tomcat)와 함께 추가하면 안 된다.
 	implementation("org.springframework.cloud:spring-cloud-starter-gateway-server-webflux")
+	// 서비스 디스커버리: Consul 에서 member-service 주소를 조회 (lb:// 라우팅, LoadBalancer 포함)
+	implementation("org.springframework.cloud:spring-cloud-starter-consul-discovery")
 	implementation("org.springframework.boot:spring-boot-starter-actuator")
 	// Swagger UI: 각 서비스의 OpenAPI 문서를 게이트웨이에서 통합 제공
 	implementation("org.springdoc:springdoc-openapi-starter-webflux-ui:3.2.1")

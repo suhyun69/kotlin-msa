@@ -8,14 +8,19 @@
 
 | 서비스 | 경로 | 설명 | 상태 |
 |---|---|---|---|
-| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 04장 05절 (JWT 인증·인가, 타임아웃·재시도) |
-| member | [`member/`](member) | 회원 API | 04장 04절 (역할, 관리자 API) |
+| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 02절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리) |
+| member | [`member/`](member) | 회원 API | 05장 02절 (역할, 관리자 API, Consul 등록) |
+| consul | `docker-compose.yml` | 서비스 디스커버리 (HashiCorp Consul) | 05장 02절 |
 
 ```
+                         ┌──────────── consul :8500 ◀──────────────┐
+                         │ ② lb://member-service 조회     ① 기동 시 등록 + 헬스 체크
+                         ▼                                         │
 클라이언트 ──▶ gateway :8080 ──(/api/v1/members/**, /api/v1/admin/members/**)──▶ member :8081 ──▶ member-db :5433
 ```
 
 클라이언트는 게이트웨이(8080)만 호출하며, 내부 서비스 주소를 알 필요가 없습니다.
+게이트웨이도 member 주소를 고정해 두지 않고, Consul에서 서비스 이름(`member-service`)으로 조회합니다.
 
 ## 인증·인가 흐름 (JWT + RBAC)
 
@@ -66,7 +71,8 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 
 - Kotlin 2.4.21, Java 25
 - Spring Boot 4.2.0 (Spring MVC, Spring Data JPA, Actuator)
-- Spring Cloud 2026.0.0 (Spring Cloud Gateway — WebFlux/Netty)
+- Spring Cloud 2026.0.0 (Spring Cloud Gateway — WebFlux/Netty, Spring Cloud Consul Discovery, LoadBalancer)
+- HashiCorp Consul 2.1 (서비스 디스커버리)
 - PostgreSQL 17, Flyway
 - Gradle 9.9 (Kotlin DSL)
 - Docker Compose
@@ -78,7 +84,7 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 
 ```
 kotlin-msa/
-├── docker-compose.yml   # member-db(PostgreSQL) + member + gateway
+├── docker-compose.yml   # consul + member-db(PostgreSQL) + member + gateway
 ├── Makefile             # make up / down / clean ...
 ├── gateway/             # API 게이트웨이 (독립 Gradle 프로젝트)
 │   ├── Dockerfile
@@ -103,6 +109,8 @@ kotlin-msa/
 | [04.03](https://wikidocs.net/298433) | JWT 기반 인증, 회원 서비스와 게이트웨이 연동 | gateway, member |
 | [04.04](https://wikidocs.net/298432) | 역할 기반 인가(RBAC), 게이트웨이 1차 권한 검증 | gateway, member |
 | [04.05](https://wikidocs.net/298435) | 게이트웨이 안정성: 타임아웃, 재시도(Retry) | gateway |
+| 05.01 | Netflix Eureka 서비스 등록·조회 | 건너뜀 (05.02의 Consul로 바로 구성) |
+| [05.02](https://wikidocs.net/298438) | HashiCorp Consul 서비스 디스커버리 | gateway, member, consul |
 
 ## 빠른 시작
 
@@ -114,14 +122,15 @@ make up
 
 한 번에 다음을 수행합니다.
 
-1. PostgreSQL 컨테이너 구동 (헬스 체크 통과까지 대기)
-2. member 이미지 빌드 및 기동 → 기동 시 Flyway가 스키마 초기화
-3. gateway 이미지 빌드 및 기동
+1. Consul, PostgreSQL 컨테이너 구동 (헬스 체크 통과까지 대기)
+2. member 이미지 빌드 및 기동 → 기동 시 Flyway가 스키마 초기화, Consul에 `member-service`로 등록
+3. gateway 이미지 빌드 및 기동 → Consul에 `gateway-service`로 등록
 4. member, gateway의 `/actuator/health`가 `UP`이 될 때까지 대기
+5. Consul의 member 헬스 체크가 `passing`이 될 때까지 대기 (게이트웨이는 passing 인스턴스로만 라우팅)
 
 | 명령 | 설명 |
 |---|---|
-| `make up` | DB + 스키마 초기화 + member + gateway 기동 |
+| `make up` | Consul + DB + 스키마 초기화 + member + gateway 기동 |
 | `make down` | 중지 (DB 데이터 유지) |
 | `make clean` | 중지 + DB 볼륨 삭제 |
 | `make logs` | 전체 로그 보기 (`make logs s=gateway`처럼 서비스 지정 가능) |
@@ -135,6 +144,7 @@ make up
 | gateway | `8080` | `GATEWAY_PORT` |
 | member | `8081` | `MEMBER_PORT` |
 | member-db | `5433` | `MEMBER_DB_PORT` |
+| consul (UI·API) | `8500` | `CONSUL_PORT` |
 
 ```bash
 GATEWAY_PORT=9000 make up
@@ -174,6 +184,13 @@ GATEWAY_PORT=9000 make up
 | 재시도 적용 대상 | product 라우트 (예시) | member 라우트 (GET만) | product 서비스는 아직 없음 |
 | 재시도 상태 코드 | `statuses`만 지정 (기본 `series: SERVER_ERROR`가 남아 500도 재시도됨) | `series: []`로 해제해 502/503/504만 재시도 | 500(서버 버그)은 재시도해도 결과가 같음 |
 | 라우트별 타임아웃 예시 | 가상의 느린 서비스 라우트 | 문서 라우트(`member-api-docs-route`)에 10초 | 실제 있는 라우트로 확인 |
+| 서비스 디스커버리 | 05.01 Eureka 구축 후 05.02에서 Consul로 전환 | 처음부터 Consul | Eureka 단계 생략 |
+| Consul 이미지 | `consul` (Docker 공식 이미지) | `hashicorp/consul:2.1` | 공식 이미지는 더 이상 갱신되지 않음 |
+| member 서비스 이름 | `member-service` | `member-service` (기존 `member`에서 변경) | `lb://member-service`와 일치 |
+| 비정상 인스턴스 제외 | 자동으로 제외된다고 설명 | 게이트웨이에 `query-passing: true` 설정 | 기본값(false)은 critical 인스턴스도 조회됨 |
+| 등록 주소 | 기본(호스트명) | `prefer-ip-address: true` | 컨테이너 호스트명은 다른 컨테이너에서 찾을 수 없음 |
+| 죽은 인스턴스 정리 | - | `health-check-critical-timeout: 1m` | 강제 종료된 인스턴스가 Consul에 계속 남는 것 방지 |
+| 테스트 | - | 테스트에서 Consul 끄기(`src/test/resources/config/application.yml`), 게이트웨이는 `SimpleDiscoveryClient`로 MockWebServer 등록 | Consul 없이 `lb://` 라우팅 검증 |
 
 ## API 문서 (Swagger UI)
 
@@ -208,8 +225,20 @@ gateway/src/main/resources/application.yml   # 라우팅 규칙 + 필터 + jwt.s
 
 | 라우트 ID | 경로 | 대상 |
 |---|---|---|
-| `member-service-route` | `/api/v1/members/**`, `/api/v1/admin/members/**` | `${MEMBER_SERVICE_URI}` (기본 `http://localhost:8081`, compose에서는 `http://member:8080`) |
-| `member-api-docs-route` | `/member/v3/api-docs` | member의 `/v3/api-docs` (`RewritePath`) |
+| `member-service-route` | `/api/v1/members/**`, `/api/v1/admin/members/**` | `lb://member-service` (Consul에서 조회) |
+| `member-api-docs-route` | `/member/v3/api-docs` | `lb://member-service`의 `/v3/api-docs` (`RewritePath`) |
+
+### 서비스 디스커버리 (Consul)
+
+- `lb://{서비스명}`: Spring Cloud LoadBalancer가 Consul에서 인스턴스 목록을 조회해 그중 하나로 보냅니다. 인스턴스가 늘거나 IP가 바뀌어도 라우트 설정은 그대로입니다.
+- member·gateway는 기동 시 Consul에 자신을 등록하고, Consul은 10초마다 각 서비스의 `/actuator/health`를 직접 호출해 건강 상태를 확인합니다.
+- 게이트웨이는 `query-passing: true`로 헬스 체크를 통과한 인스턴스만 조회합니다. 예를 들어 member의 DB가 끊기면 health가 `DOWN` → Consul이 critical로 표시 → 게이트웨이는 503을 반환합니다. DB가 돌아오면 자동으로 다시 라우팅됩니다.
+- Consul UI: http://localhost:8500 (Services 탭에서 `member-service`, `gateway-service`와 헬스 체크 상태 확인)
+
+```bash
+curl -s localhost:8500/v1/catalog/services                       # 등록된 서비스 목록
+curl -s 'localhost:8500/v1/health/service/member-service?passing' # 정상 인스턴스 (IP, 포트)
+```
 
 ### 타임아웃 · 재시도
 
@@ -249,7 +278,6 @@ make logs s=gateway                              # [Global Filter] 로그 확인
 
 ### 참고
 
-- 지금은 대상 주소를 고정해 두고, 05장에서 서비스 디스커버리(`lb://MEMBER-SERVICE`)로 바꿉니다.
 - 다른 서비스 라우트는 해당 서비스를 만들 때 추가합니다.
 - 최신 Spring Cloud Gateway에서는 라우트 설정 키가 `spring.cloud.gateway.server.webflux.routes`입니다. (책의 `spring.cloud.gateway.routes`에서 변경됨)
 
@@ -257,8 +285,9 @@ make logs s=gateway                              # [Global Filter] 로그 확인
 
 ```bash
 cd gateway
-./gradlew bootRun   # member가 localhost:8081에 떠 있어야 함
-./gradlew test      # MockWebServer로 member를 대체해 라우팅 검증
+docker compose up -d consul        # 서비스 디스커버리
+./gradlew bootRun   # member가 Consul에 등록되어 있어야 함
+./gradlew test      # Consul 없이, MockWebServer로 member를 대체해 라우팅 검증
 ```
 
 - 테스트는 Kotest `DescribeSpec` + `WebTestClient`로 작성합니다.
@@ -266,6 +295,7 @@ cd gateway
   - `AuthenticationFilterTest`: 유효/누락/형식 오류/위변조/만료 토큰별 통과·401, 역할별 통과·403, `X-Member-Id` 전달·위장 차단, 공개 경로 통과
   - `GatewayResilienceTest`: 503 후 성공 시 재시도로 200, 계속 실패 시 총 4번 시도, 502/504 재시도, 500·POST는 재시도 안 함, 응답 지연 시 504, GET 타임아웃 재시도 (응답 타임아웃을 300ms로 낮춰 실행)
   - 테스트용 토큰은 `TestTokens`로 생성합니다.
+  - 테스트에서는 Consul을 끄고(`src/test/resources/config/application.yml`), `spring.cloud.discovery.client.simple.instances.member-service[0].uri`로 MockWebServer 주소를 등록해 `lb://member-service` 라우팅을 그대로 검증합니다.
 - MockWebServer 3는 OkHttp 5가 필요해, `build.gradle.kts`에서 Boot가 관리하는 OkHttp 버전(4.x)을 덮어씁니다.
 
 ## member 서비스
@@ -288,12 +318,12 @@ member/src/main/resources/db/migration   # Flyway 마이그레이션 SQL
 DB만 컨테이너로 띄우고 애플리케이션은 로컬에서 실행할 수 있습니다.
 
 ```bash
-docker compose up -d member-db
+docker compose up -d consul member-db
 cd member
 DB_URL=jdbc:postgresql://localhost:5433/member ./gradlew bootRun
 ```
 
-DB 접속 정보는 환경변수 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`로, JWT는 `JWT_SECRET`, `JWT_EXPIRATION`(기본 `PT1H`)으로, 관리자 계정은 `ADMIN_EMAIL`, `ADMIN_PASSWORD`(비어 있으면 생성 안 함)로 설정합니다. 스키마는 Flyway가 관리하며, Hibernate는 `validate`만 수행합니다.
+DB 접속 정보는 환경변수 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`로, JWT는 `JWT_SECRET`, `JWT_EXPIRATION`(기본 `PT1H`)으로, 관리자 계정은 `ADMIN_EMAIL`, `ADMIN_PASSWORD`(비어 있으면 생성 안 함)로, Consul 주소는 `CONSUL_HOST`(기본 `localhost`), `CONSUL_PORT`(기본 `8500`)로 설정합니다. 기동 시 Consul에 등록하므로 Consul이 떠 있어야 하며, 테스트에서는 Consul을 끕니다. 스키마는 Flyway가 관리하며, Hibernate는 `validate`만 수행합니다.
 
 ### DB 마이그레이션 (Flyway)
 

@@ -1,6 +1,19 @@
 name: kotlin-msa
 
 services:
+  # 서비스 디스커버리 서버 (UI: http://localhost:8500)
+  consul:
+    image: hashicorp/consul:2.1
+    command: agent -server -ui -node=server-1 -bootstrap-expect=1 -client=0.0.0.0
+    ports:
+      - "${CONSUL_PORT:-8500}:8500" # HTTP API + UI
+      - "8600:8600/udp" # DNS
+    healthcheck:
+      test: ["CMD", "consul", "members"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
   member-db:
     image: postgres:17-alpine
     environment:
@@ -22,10 +35,13 @@ services:
     depends_on:
       member-db:
         condition: service_healthy # DB 준비 후 기동 → 기동 시 Flyway가 스키마 초기화
+      consul:
+        condition: service_healthy # 기동 시 Consul 에 자신을 등록
     environment:
       DB_URL: jdbc:postgresql://member-db:5432/member
       DB_USERNAME: member
       DB_PASSWORD: member
+      CONSUL_HOST: consul
       JWT_SECRET: ${JWT_SECRET:-local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits} # 토큰 발급
       # 기동 시 생성할 관리자 계정 (로컬 개발용 기본값)
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
@@ -36,9 +52,12 @@ services:
   gateway:
     build: ./gateway
     depends_on:
-      - member
+      consul:
+        condition: service_healthy
+      member:
+        condition: service_started
     environment:
-      MEMBER_SERVICE_URI: http://member:8080 # compose 네트워크 내부 주소
+      CONSUL_HOST: consul # member 주소는 Consul 에서 조회 (lb://member-service)
       JWT_SECRET: ${JWT_SECRET:-local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits} # 토큰 검증 (member 와 동일)
     ports:
       - "${GATEWAY_PORT:-8080}:8080"

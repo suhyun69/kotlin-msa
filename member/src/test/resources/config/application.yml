@@ -1,0 +1,6 @@
+# 테스트 전용 설정 (classpath:/config/application.yml 은 main 의 application.yml 위에 덮어써진다)
+# 테스트에서는 Consul 서버가 없으므로 Consul 연동을 끈다.
+spring:
+  cloud:
+    consul:
+      enabled: false

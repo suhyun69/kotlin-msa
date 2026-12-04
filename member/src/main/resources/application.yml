@@ -1,6 +1,20 @@
 spring:
   application:
-    name: member
+    name: member-service # Consul 등록 이름 = 게이트웨이의 lb://member-service
+  cloud:
+    consul:
+      host: ${CONSUL_HOST:localhost}
+      port: ${CONSUL_PORT:8500}
+      discovery:
+        # Consul 이 이 경로를 주기적으로 호출해 건강 상태를 능동적으로 체크 (DB 끊김 등도 감지)
+        health-check-path: /actuator/health
+        health-check-interval: 10s
+        # 같은 호스트에서 여러 인스턴스를 띄울 수 있도록 고유 ID
+        instance-id: ${spring.application.name}:${random.value}
+        # 컨테이너 호스트명 대신 IP 로 등록 (다른 컨테이너에서 바로 접근 가능)
+        prefer-ip-address: true
+        # 비정상(critical) 상태로 1분 이상 지속되면 등록 해제 (강제 종료된 인스턴스 정리)
+        health-check-critical-timeout: 1m
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/member}
     username: ${DB_USERNAME:member}

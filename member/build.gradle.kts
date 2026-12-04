@@ -21,12 +21,22 @@ repositories {
 
 val kotestVersion = "6.2.7"
 
+// Spring Cloud 버전 관리 (Boot 4.2 호환 릴리스 트레인)
+dependencyManagement {
+	imports {
+		mavenBom("org.springframework.cloud:spring-cloud-dependencies:2026.0.0")
+	}
+}
+
 dependencies {
 	// Spring MVC, 내장 Tomcat, JSON(Jackson)
 	implementation("org.springframework.boot:spring-boot-starter-webmvc")
 	// JPA (03.02절에서 사용)
 	implementation("org.springframework.boot:spring-boot-starter-data-jpa")
+	// Consul 헬스 체크 대상(/actuator/health)
 	implementation("org.springframework.boot:spring-boot-starter-actuator")
+	// 서비스 디스커버리: 기동 시 Consul 에 자신을 등록
+	implementation("org.springframework.cloud:spring-cloud-starter-consul-discovery")
 	// 코틀린 data class (역)직렬화용 Jackson 모듈 (Boot 4 = Jackson 3)
 	implementation("tools.jackson.module:jackson-module-kotlin")
 	implementation("org.jetbrains.kotlin:kotlin-reflect")

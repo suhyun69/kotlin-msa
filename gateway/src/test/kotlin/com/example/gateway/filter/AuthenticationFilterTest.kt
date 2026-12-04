@@ -176,7 +176,10 @@ class AuthenticationFilterTest @Autowired constructor(
         @JvmStatic
         @DynamicPropertySource
         fun properties(registry: DynamicPropertyRegistry) {
-            registry.add("MEMBER_SERVICE_URI") { memberServer.url("/").toString().removeSuffix("/") }
+            // lb://member-service 가 MockWebServer 를 가리키도록 SimpleDiscoveryClient 에 인스턴스 등록
+            registry.add("spring.cloud.discovery.client.simple.instances.member-service[0].uri") {
+                memberServer.url("/").toString().removeSuffix("/")
+            }
         }
     }
 }

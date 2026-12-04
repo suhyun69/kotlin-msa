@@ -6,6 +6,18 @@ spring:
     name: gateway-service
 
   cloud:
+    # --- 서비스 디스커버리 (Consul) ---
+    consul:
+      host: ${CONSUL_HOST:localhost}
+      port: ${CONSUL_PORT:8500}
+      discovery:
+        health-check-path: /actuator/health
+        health-check-interval: 10s
+        instance-id: ${spring.application.name}:${random.value}
+        prefer-ip-address: true
+        health-check-critical-timeout: 1m
+        # 헬스 체크를 통과한(passing) 인스턴스만 조회 → 비정상 인스턴스로는 라우팅하지 않음
+        query-passing: true
     gateway:
       server:
         webflux:
@@ -21,9 +33,9 @@ spring:
           routes:
             # --- 회원 서비스 라우트 ---
             - id: member-service-route
-              # 지금은 고정 주소. (05장에서 서비스 디스커버리 'lb://MEMBER-SERVICE'로 변경)
-              # 로컬 기본값 localhost:8081, docker compose에서는 http://member:8080 주입
-              uri: ${MEMBER_SERVICE_URI:http://localhost:8081}
+              # lb://{서비스명}: Consul 에서 member-service 인스턴스 목록을 조회해 로드밸런싱
+              # (고정 주소 대신 이름으로 찾으므로 인스턴스가 늘거나 IP 가 바뀌어도 설정 변경 없음)
+              uri: lb://member-service
               predicates:
                 - Path=/api/v1/members/**, /api/v1/admin/members/**
               # 라우트 전용 필터 (게이트웨이 필터)
@@ -56,7 +68,7 @@ spring:
             # --- API 문서 라우트: /{서비스}/v3/api-docs → 서비스의 /v3/api-docs ---
             # (게이트웨이 자신의 /v3/api-docs 와 겹치지 않도록 서비스명 prefix 사용)
             - id: member-api-docs-route
-              uri: ${MEMBER_SERVICE_URI:http://localhost:8081}
+              uri: lb://member-service
               predicates:
                 - Path=/member/v3/api-docs
               filters:
