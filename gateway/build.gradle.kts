@@ -37,6 +37,8 @@ dependencies {
 	implementation("org.springframework.cloud:spring-cloud-starter-consul-discovery")
 	// Config Client: 기동 시 config-service 에서 설정을 받아온다
 	implementation("org.springframework.cloud:spring-cloud-starter-config")
+	// Spring Cloud Bus (Kafka): config-service 가 방송한 리프레시 이벤트를 받아 스스로 설정 갱신
+	implementation("org.springframework.cloud:spring-cloud-starter-bus-kafka")
 	implementation("org.springframework.boot:spring-boot-starter-actuator")
 	// Swagger UI: 각 서비스의 OpenAPI 문서를 게이트웨이에서 통합 제공
 	implementation("org.springdoc:springdoc-openapi-starter-webflux-ui:3.2.1")

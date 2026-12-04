@@ -30,6 +30,10 @@ dependencyManagement {
 dependencies {
 	// Config Server: 설정 파일을 HTTP 로 다른 서비스에 제공
 	implementation("org.springframework.cloud:spring-cloud-config-server")
+	// 설정 변경 감지: /monitor 웹훅 + native 설정 폴더(file:) 변경 감시 → Bus 로 리프레시 이벤트 발행
+	implementation("org.springframework.cloud:spring-cloud-config-monitor")
+	// Spring Cloud Bus (Kafka): 리프레시 이벤트를 모든 서비스 인스턴스에 방송
+	implementation("org.springframework.cloud:spring-cloud-starter-bus-kafka")
 	// Config Server 도 Consul 에 등록 (책은 Eureka)
 	implementation("org.springframework.cloud:spring-cloud-starter-consul-discovery")
 	implementation("org.springframework.boot:spring-boot-starter-actuator")

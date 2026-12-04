@@ -10,8 +10,9 @@
 |---|---|---|---|
 | gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 04절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시) |
 | member | [`member/`](member) | 회원 API | 05장 04절 (역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시) |
-| config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) | 05장 03절 |
+| config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) + 설정 변경 감지·Bus 방송 | 05장 04절 |
 | consul | `docker-compose.yml` | 서비스 디스커버리 (HashiCorp Consul) | 05장 02절 |
+| kafka | `docker-compose.yml` | 메시지 브로커 (Spring Cloud Bus 전파용, KRaft 단일 노드) | 05장 04절 |
 
 ```
                     config-service :8888 ── ⓪ 기동 시 설정 제공 ──┬───────────────────┐
@@ -20,6 +21,8 @@
                          │ ② lb://member-service 조회     ① 기동 시 등록 + 헬스 체크  │
                          ▼                                         │                 │
 클라이언트 ──▶ gateway :8080 ──(/api/v1/members/**, /api/v1/admin/members/**)──▶ member :8081 ──▶ member-db :5433
+
+설정 변경 시: config-repo 파일 수정 ─▶ config-service(파일 감시) ─▶ kafka :9094 (springCloudBus 토픽) ─▶ member·gateway 자동 리프레시
 ```
 
 클라이언트는 게이트웨이(8080)만 호출하며, 내부 서비스 주소를 알 필요가 없습니다.
@@ -77,6 +80,7 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 - Spring Boot 4.2.0 (Spring MVC, Spring Data JPA, Actuator)
 - Spring Cloud 2026.0.0 (Spring Cloud Gateway — WebFlux/Netty, Spring Cloud Consul Discovery, LoadBalancer, Spring Cloud Config)
 - HashiCorp Consul 2.1 (서비스 디스커버리)
+- Spring Cloud Bus + Apache Kafka 4.3 (설정 변경 전파)
 - PostgreSQL 17, Flyway
 - Gradle 9.9 (Kotlin DSL)
 - Docker Compose
@@ -88,7 +92,7 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 
 ```
 kotlin-msa/
-├── docker-compose.yml   # consul + config-service + member-db(PostgreSQL) + member + gateway
+├── docker-compose.yml   # consul + kafka + config-service + member-db(PostgreSQL) + member + gateway
 ├── Makefile             # make up / down / clean ...
 ├── config-service/      # 중앙 설정 서버 (독립 Gradle 프로젝트)
 │   ├── Dockerfile
@@ -119,7 +123,7 @@ kotlin-msa/
 | 05.01 | Netflix Eureka 서비스 등록·조회 | 건너뜀 (05.02의 Consul로 바로 구성) |
 | [05.02](https://wikidocs.net/298438) | HashiCorp Consul 서비스 디스커버리 | gateway, member, consul |
 | [05.03](https://wikidocs.net/298436) | Spring Cloud Config Server 중앙 설정 관리 | config-service, gateway, member |
-| [05.04](https://wikidocs.net/298437) | 설정 형상 관리, 동적 리프레시(`/actuator/refresh`) | gateway, member, config-repo |
+| [05.04](https://wikidocs.net/298437) | 설정 형상 관리, 동적 리프레시(`/actuator/refresh`), Spring Cloud Bus(Kafka) 전파 | config-service, gateway, member, kafka |
 
 ## 빠른 시작
 
@@ -131,8 +135,8 @@ make up
 
 한 번에 다음을 수행합니다.
 
-1. Consul, PostgreSQL 컨테이너 구동 (헬스 체크 통과까지 대기)
-2. config-service 이미지 빌드 및 기동 → Consul에 `config-service`로 등록
+1. Consul, Kafka, PostgreSQL 컨테이너 구동 (헬스 체크 통과까지 대기)
+2. config-service 이미지 빌드 및 기동 → Consul에 `config-service`로 등록, 설정 폴더 감시 시작
 3. member 이미지 빌드 및 기동 → config-service에서 설정을 받아오고, Flyway가 스키마 초기화, Consul에 `member-service`로 등록
 4. gateway 이미지 빌드 및 기동 → config-service에서 설정을 받아오고, Consul에 `gateway-service`로 등록
 5. config-service, member, gateway의 `/actuator/health`가 `UP`이 될 때까지 대기
@@ -156,6 +160,7 @@ make up
 | member-db | `5433` | `MEMBER_DB_PORT` |
 | consul (UI·API) | `8500` | `CONSUL_PORT` |
 | config-service | `8888` | `CONFIG_PORT` |
+| kafka (호스트용 리스너) | `9094` | `KAFKA_PORT` |
 
 ```bash
 GATEWAY_PORT=9000 make up
@@ -211,7 +216,8 @@ GATEWAY_PORT=9000 make up
 | 설정 형상 관리 | 설정 전용 Git 저장소의 커밋 이력 | 이 프로젝트 저장소의 커밋 이력 (`config-repo/`도 같은 저장소) | 별도 Git 저장소를 쓰지 않음 |
 | 리프레시 예시 | `member.greeting` + `@RefreshScope` | member `jwt.expiration`(`JwtProvider` `@RefreshScope`), gateway `security.*`·`jwt.secret`·라우트 | 실제로 쓰는 설정으로 확인 |
 | 게이트웨이 보안 설정 | - | `SecurityProperties`를 setter 바인딩(`var`)으로 바꾸고, 필터가 요청마다 읽음 | 생성자 바인딩(불변)이나 생성자에서 미리 파싱하면 리프레시가 반영되지 않음 |
-| Spring Cloud Bus | Kafka로 리프레시 이벤트 전파 | 생략 (인스턴스별 `/actuator/refresh` 호출) | 아직 메시지 브로커가 없음 (07~08장 Kafka 이후) |
+| Spring Cloud Bus 트리거 | Git 웹훅 → config-service `/monitor` | config-monitor의 파일 감시(native `file:` 위치)가 변경을 감지해 자동 발행, 수동은 `/actuator/busrefresh` | Git 웹훅이 없음. 최신 `/monitor`는 서명 검증이 기본이라 서명 없는 요청은 403 |
+| Kafka | 언급만 (설치 없음) | `apache/kafka:4.3.1` KRaft 단일 노드 (ZooKeeper 없음) | 최신 Kafka는 ZooKeeper 제거 |
 
 ## API 문서 (Swagger UI)
 
@@ -238,12 +244,12 @@ config-service/src/main/resources/config-repo/
 - 클라이언트는 기동 시 `GET /{spring.application.name}/default`로 설정을 받습니다. 우선순위는 `{서비스명}.yml` > `application.yml`(공통)입니다.
 - `${DB_URL:...}` 같은 플레이스홀더는 Config Server가 해석하지 않고 그대로 내려주며, 각 클라이언트가 자신의 환경변수로 해석합니다. 그래서 compose의 서비스별 환경변수(`DB_URL`, `CONSUL_HOST` 등)는 그대로 동작합니다.
 - 클라이언트는 `fail-fast: true`라서 Config Server에 연결하지 못하면 기동에 실패합니다. (compose에서는 config-service 헬스 체크 통과 후 기동)
-- 설정 위치: 기본은 jar 안의 `classpath:/config-repo/`, compose에서는 같은 폴더를 볼륨으로 마운트해 `file:/config-repo/`를 사용합니다. 파일을 고친 뒤 해당 서비스에 `POST /actuator/refresh`를 보내면 재시작 없이 반영됩니다. (아래 동적 리프레시 참고)
+- 설정 위치: 기본은 jar 안의 `classpath:/config-repo/`, compose에서는 같은 폴더를 볼륨으로 마운트해 `file:/config-repo/`를 사용합니다. 파일을 고치면 config-service가 변경을 감지해 Spring Cloud Bus로 해당 서비스에 리프레시를 방송하므로, 몇 초 안에 재시작 없이 반영됩니다. (아래 동적 리프레시·Spring Cloud Bus 참고)
 
 ```bash
 curl -s localhost:8888/member-service/default    # member가 받는 설정 (전용 + 공통)
 curl -s localhost:8888/gateway-service/default   # gateway가 받는 설정
-curl -X POST localhost:8081/actuator/refresh    # config-repo 수정 후 member에 반영 (재시작 없이)
+curl -X POST localhost:8888/actuator/busrefresh # (수동) 모든 서비스에 리프레시 방송
 ```
 
 ### 동적 리프레시 (`/actuator/refresh`)
@@ -269,10 +275,35 @@ curl -X POST localhost:8080/actuator/refresh     # → 바뀐 security.* 키 목
 
 - `@Value`로 주입한 값은 일반 빈에서 기동 시 한 번만 읽히므로, 리프레시가 필요한 빈에는 `@RefreshScope`를 붙입니다. `@ConfigurationProperties`는 setter 바인딩이면 자동으로 다시 바인딩됩니다.
 - DB 접속 정보, 포트처럼 기동 시에만 쓰이는 설정은 리프레시로 바뀌지 않으며 재시작이 필요합니다.
-- 인스턴스가 여러 대면 각각 호출해야 합니다. 한 번의 호출로 모든 인스턴스에 전파하는 Spring Cloud Bus는 메시지 브로커(Kafka)가 필요해 나중으로 미룹니다.
+- `/actuator/refresh`는 호출받은 인스턴스 하나만 갱신합니다. 여러 서비스·인스턴스에 한 번에 전파하는 방법은 아래 Spring Cloud Bus입니다.
 - 설정 변경 이력은 이 저장소의 Git 커밋으로 남으며, 잘못된 변경은 `git revert` 후 리프레시하면 됩니다.
 
-> 주의: `/actuator/refresh`는 인증 없이 열려 있습니다. 특히 게이트웨이(8080)는 외부에 노출되는 포트라 누구나 리프레시를 일으킬 수 있습니다. 운영에서는 actuator를 별도 관리 포트(`management.server.port`)로 분리하거나 인증을 걸어야 합니다.
+### Spring Cloud Bus (Kafka)로 전체 전파
+
+인스턴스가 여러 대일 때 하나하나 `/actuator/refresh`를 호출하는 대신, Kafka의 `springCloudBus` 토픽으로 리프레시 이벤트를 방송합니다. member, gateway, config-service는 모두 이 토픽을 구독하며, 인스턴스마다 별도의 소비자 그룹이라 모든 인스턴스가 이벤트를 받습니다.
+
+```
+config-repo/member-service.yml 수정
+  → config-service: 파일 감시(5초 주기)로 변경 감지 → "member-service:**" 대상 리프레시 이벤트를 Kafka에 발행
+  → member 모든 인스턴스: 이벤트 수신 → config-service에서 설정 재조회 → 바뀐 키 갱신 (Keys refreshed [jwt.expiration])
+  → gateway: 이벤트는 받지만 대상이 아니므로 무시
+```
+
+| 트리거 | 대상 | 방법 |
+|---|---|---|
+| 자동 | 바뀐 파일의 서비스 (`application.yml`이면 전체) | config-repo 파일 수정만 하면 됨 (config-monitor 파일 감시) |
+| 수동 (전체) | 모든 서비스·인스턴스 | `curl -X POST localhost:8888/actuator/busrefresh` |
+| 수동 (특정 서비스) | 해당 서비스의 모든 인스턴스 | `curl -X POST 'localhost:8888/actuator/busrefresh/member-service:**'` |
+
+```bash
+make logs s=member      # "Received remote refresh request.", "Keys refreshed [...]" 확인
+docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list   # springCloudBus 토픽
+```
+
+- 책은 Git 웹훅이 config-service의 `/monitor`를 호출하는 방식입니다. 이 프로젝트는 Git 저장소 대신 폴더를 쓰므로, config-monitor가 native 설정 폴더(`file:/config-repo/`)를 직접 감시합니다. (jar 안의 `classpath:` 위치는 감시하지 않으므로 compose처럼 폴더를 마운트했을 때만 자동 전파됩니다)
+- `/actuator/busrefresh`는 member·gateway에서도 호출할 수 있으며, 어디서 호출하든 Bus를 통해 같은 방식으로 전파됩니다.
+
+> 주의: `/actuator/refresh`, `/actuator/busrefresh`는 인증 없이 열려 있습니다. 특히 게이트웨이(8080)는 외부에 노출되는 포트라 누구나 (전체) 리프레시를 일으킬 수 있습니다. 운영에서는 actuator를 별도 관리 포트(`management.server.port`)로 분리하거나 인증을 걸어야 합니다.
 
 > 주의: Config Server는 인증 없이 `jwt.secret` 같은 민감한 값을 그대로 응답합니다. 로컬 개발용이며, 운영에서는 Config Server를 외부에 노출하지 않고 인증·암호화(`{cipher}`)나 Vault 등을 함께 사용해야 합니다.
 
@@ -280,11 +311,12 @@ curl -X POST localhost:8080/actuator/refresh     # → 바뀐 security.* 키 목
 
 ```bash
 cd config-service
-./gradlew bootRun   # Consul 이 떠 있어야 함 (docker compose up -d consul)
+./gradlew bootRun   # Consul, Kafka 가 떠 있어야 함 (docker compose up -d consul kafka)
 ./gradlew test      # Consul 없이, 설정 파일 제공 여부 검증
 ```
 
 - `ConfigServerTest`: 서비스별로 전용 + 공통 설정을 우선순위대로 돌려주는지, 플레이스홀더를 그대로 두는지, 전용 파일이 없는 서비스는 공통 설정만 받는지
+- 테스트에서는 Kafka가 없으므로 Consul과 함께 Spring Cloud Bus도 끕니다(`spring.cloud.bus.enabled: false`, member·gateway도 동일). Bus 전파는 `make up` 환경에서 확인합니다.
 
 ## gateway 서비스
 
@@ -369,7 +401,7 @@ make logs s=gateway                              # [Global Filter] 로그 확인
 
 ```bash
 cd gateway
-docker compose up -d consul config-service   # 서비스 디스커버리 + 중앙 설정
+docker compose up -d consul kafka config-service   # 서비스 디스커버리 + Bus + 중앙 설정
 ./gradlew bootRun   # member가 Consul에 등록되어 있어야 함
 ./gradlew test      # Consul 없이, MockWebServer로 member를 대체해 라우팅 검증
 ```
@@ -403,7 +435,7 @@ member/src/main/resources/db/migration   # Flyway 마이그레이션 SQL
 DB만 컨테이너로 띄우고 애플리케이션은 로컬에서 실행할 수 있습니다.
 
 ```bash
-docker compose up -d consul config-service member-db
+docker compose up -d consul kafka config-service member-db
 cd member
 DB_URL=jdbc:postgresql://localhost:5433/member ./gradlew bootRun
 ```

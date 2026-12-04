@@ -15,6 +15,12 @@ spring:
           # 기본: 이 프로젝트 안의 src/main/resources/config-repo (jar 에 포함)
           # docker compose: 같은 폴더를 볼륨으로 마운트해 file:/config-repo/ 로 제공 → 재빌드 없이 수정 반영
           search-locations: ${CONFIG_REPO_LOCATION:classpath:/config-repo/}
+    # --- Spring Cloud Bus (Kafka) ---
+    # 설정 변경 이벤트(RefreshRemoteApplicationEvent)를 Kafka 토픽(springCloudBus)으로 방송
+    stream:
+      kafka:
+        binder:
+          brokers: ${KAFKA_BROKERS:localhost:9094}
     consul:
       host: ${CONSUL_HOST:localhost}
       port: ${CONSUL_PORT:8500}
@@ -29,4 +35,5 @@ management:
   endpoints:
     web:
       exposure:
-        include: health, info
+        # busrefresh: POST /actuator/busrefresh 로 모든 서비스에 리프레시 방송
+        include: health, info, busrefresh

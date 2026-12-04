@@ -13,3 +13,5 @@ spring:
       fail-fast: false
     consul:
       enabled: false
+    bus:
+      enabled: false # Kafka 가 없으므로 Spring Cloud Bus 도 끈다

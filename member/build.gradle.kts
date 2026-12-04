@@ -39,6 +39,8 @@ dependencies {
 	implementation("org.springframework.cloud:spring-cloud-starter-consul-discovery")
 	// Config Client: 기동 시 config-service 에서 설정을 받아온다
 	implementation("org.springframework.cloud:spring-cloud-starter-config")
+	// Spring Cloud Bus (Kafka): config-service 가 방송한 리프레시 이벤트를 받아 스스로 설정 갱신
+	implementation("org.springframework.cloud:spring-cloud-starter-bus-kafka")
 	// 코틀린 data class (역)직렬화용 Jackson 모듈 (Boot 4 = Jackson 3)
 	implementation("tools.jackson.module:jackson-module-kotlin")
 	implementation("org.jetbrains.kotlin:kotlin-reflect")

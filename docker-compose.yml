@@ -14,15 +14,44 @@ services:
       timeout: 3s
       retries: 20
 
+  # 메시지 브로커 (Spring Cloud Bus 의 설정 변경 이벤트 전파용). KRaft 모드 단일 노드 (ZooKeeper 불필요)
+  kafka:
+    image: apache/kafka:4.3.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # PLAINTEXT: 컨테이너끼리(kafka:9092), EXTERNAL: 호스트에서 로컬 실행 시(localhost:9094)
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:${KAFKA_PORT:-9094}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      # 단일 브로커이므로 내부 토픽 복제 수 1
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    ports:
+      - "${KAFKA_PORT:-9094}:9094"
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
   # 중앙 설정 서버 (native: config-service/src/main/resources/config-repo 의 파일을 제공)
   config-service:
     build: ./config-service
     depends_on:
       consul:
         condition: service_healthy # 기동 시 Consul 에 자신을 등록
+      kafka:
+        condition: service_healthy # 설정 변경 이벤트를 Bus 로 발행
     environment:
       CONSUL_HOST: consul
-      # 설정 폴더를 볼륨으로 마운트해 사용 → 파일 수정 후 이미지 재빌드 없이 반영 (서비스 재시작 필요)
+      KAFKA_BROKERS: kafka:9092
+      # 설정 폴더를 볼륨으로 마운트해 사용 → 파일 수정 시 config-monitor 가 감지해 Bus 로 전체 서비스에 리프레시 전파
       CONFIG_REPO_LOCATION: file:/config-repo/
     volumes:
       - ./config-service/src/main/resources/config-repo:/config-repo:ro
@@ -60,8 +89,11 @@ services:
         condition: service_healthy # 기동 시 Consul 에 자신을 등록
       config-service:
         condition: service_healthy # 기동 시 설정을 받아옴
+      kafka:
+        condition: service_healthy # Bus 로 리프레시 이벤트 수신
     environment:
       CONFIG_SERVER_URI: http://config-service:8888
+      KAFKA_BROKERS: kafka:9092
       DB_URL: jdbc:postgresql://member-db:5432/member
       DB_USERNAME: member
       DB_PASSWORD: member
@@ -80,10 +112,13 @@ services:
         condition: service_healthy
       config-service:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
       member:
         condition: service_started
     environment:
       CONFIG_SERVER_URI: http://config-service:8888
+      KAFKA_BROKERS: kafka:9092
       CONSUL_HOST: consul # member 주소는 Consul 에서 조회 (lb://member-service)
     ports:
       - "${GATEWAY_PORT:-8080}:8080"

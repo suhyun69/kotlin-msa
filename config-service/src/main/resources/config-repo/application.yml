@@ -20,6 +20,12 @@ spring:
         prefer-ip-address: true
         # 비정상(critical) 상태로 1분 이상 지속되면 등록 해제 (강제 종료된 인스턴스 정리)
         health-check-critical-timeout: 1m
+    # --- Spring Cloud Bus (Kafka) ---
+    # config-service 가 방송한 리프레시 이벤트를 받아 스스로 /actuator/refresh 와 같은 갱신을 수행
+    stream:
+      kafka:
+        binder:
+          brokers: ${KAFKA_BROKERS:localhost:9094}
 
 # JWT 비밀 키: member(발급)와 gateway(검증)가 반드시 같아야 하므로 공통 설정에서 한 번만 관리
 # 기본값은 로컬 개발용. 운영에서는 JWT_SECRET 환경변수로 주입
@@ -30,5 +36,6 @@ management:
   endpoints:
     web:
       exposure:
-        # refresh: POST /actuator/refresh 로 재시작 없이 설정 다시 받아오기 (05.04 동적 리프레시)
-        include: health, info, refresh
+        # refresh:    POST /actuator/refresh    → 이 인스턴스만 설정 다시 받아오기 (05.04 동적 리프레시)
+        # busrefresh: POST /actuator/busrefresh → Bus 로 모든 서비스·인스턴스에 리프레시 방송
+        include: health, info, refresh, busrefresh
