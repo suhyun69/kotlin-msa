@@ -8,7 +8,7 @@
 
 | 서비스 | 경로 | 설명 | 상태 |
 |---|---|---|---|
-| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 04장 04절 (JWT 인증 + 역할 기반 인가) |
+| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 04장 05절 (JWT 인증·인가, 타임아웃·재시도) |
 | member | [`member/`](member) | 회원 API | 04장 04절 (역할, 관리자 API) |
 
 ```
@@ -102,6 +102,7 @@ kotlin-msa/
 | [04.02](https://wikidocs.net/298431) | 글로벌 필터, 라우트별 게이트웨이 필터 | gateway |
 | [04.03](https://wikidocs.net/298433) | JWT 기반 인증, 회원 서비스와 게이트웨이 연동 | gateway, member |
 | [04.04](https://wikidocs.net/298432) | 역할 기반 인가(RBAC), 게이트웨이 1차 권한 검증 | gateway, member |
+| [04.05](https://wikidocs.net/298435) | 게이트웨이 안정성: 타임아웃, 재시도(Retry) | gateway |
 
 ## 빠른 시작
 
@@ -169,6 +170,10 @@ GATEWAY_PORT=9000 make up
 | 경로 매칭 | `AntPathMatcher` | `PathPattern` (공개 경로와 동일) | WebFlux 권장 방식, 일관성 |
 | 공개 경로 설정 | 코드에 하드코딩 | `security.public-paths`(yml)로 이동 | 역할 규칙과 함께 설정에서 관리 |
 | 토큰 파싱 | 인증·인가에서 각각 파싱 | 한 번 파싱한 Claims 재사용 | 서명 검증 중복 제거 |
+| 타임아웃 설정 키 | `spring.cloud.gateway.httpclient.*` | `spring.cloud.gateway.server.webflux.httpclient.*` | 최신 Spring Cloud에서 변경 |
+| 재시도 적용 대상 | product 라우트 (예시) | member 라우트 (GET만) | product 서비스는 아직 없음 |
+| 재시도 상태 코드 | `statuses`만 지정 (기본 `series: SERVER_ERROR`가 남아 500도 재시도됨) | `series: []`로 해제해 502/503/504만 재시도 | 500(서버 버그)은 재시도해도 결과가 같음 |
+| 라우트별 타임아웃 예시 | 가상의 느린 서비스 라우트 | 문서 라우트(`member-api-docs-route`)에 10초 | 실제 있는 라우트로 확인 |
 
 ## API 문서 (Swagger UI)
 
@@ -206,6 +211,28 @@ gateway/src/main/resources/application.yml   # 라우팅 규칙 + 필터 + jwt.s
 | `member-service-route` | `/api/v1/members/**`, `/api/v1/admin/members/**` | `${MEMBER_SERVICE_URI}` (기본 `http://localhost:8081`, compose에서는 `http://member:8080`) |
 | `member-api-docs-route` | `/member/v3/api-docs` | member의 `/v3/api-docs` (`RewritePath`) |
 
+### 타임아웃 · 재시도
+
+느린/죽은 서비스 하나가 게이트웨이 전체를 마비시키는 연쇄 장애를 막기 위한 설정입니다.
+
+| 설정 | 범위 | 값 | 동작 |
+|---|---|---|---|
+| `httpclient.connect-timeout` | 전체 (글로벌) | 1000ms | 연결이 1초 안에 안 되면 실패 |
+| `httpclient.response-timeout` | 전체 (글로벌) | 5s | 5초 안에 응답이 없으면 **504 Gateway Timeout** (빠른 실패) |
+| 라우트 `metadata` | `member-api-docs-route` | 응답 10초 / 연결 2초 | 라우트별로 글로벌 값 재정의 |
+| `Retry` 필터 | `member-service-route` | 최대 3회, 100→200→400ms 백오프 (최대 500ms) | **GET만**, 502/503/504·연결 오류·타임아웃일 때 재시도 |
+
+- POST 등 멱등하지 않은 요청은 재시도하지 않습니다. (중복 가입·주문·결제 위험)
+- 500은 재시도하지 않습니다. (서버 버그라 다시 보내도 결과가 같음)
+- 재시도가 겹치면 최악의 경우 대기 시간이 `(타임아웃 × 4) + 백오프`까지 늘어날 수 있습니다. 장애 감지·격리는 06장 서킷 브레이커에서 다룹니다.
+
+```bash
+docker compose stop member    # member 중지
+curl -w '%{http_code} %{time_total}s\n' http://localhost:8080/api/v1/members/me -H "Authorization: Bearer $TOKEN"
+# → 연결 타임아웃 1초 × 4회 + 백오프 ≈ 4.7초 뒤 실패 (연결 실패는 Spring Cloud Gateway 기본 처리로 500)
+docker compose start member
+```
+
 ### 필터
 
 | 종류 | 적용 범위 | 구현 | 동작 |
@@ -237,6 +264,7 @@ cd gateway
 - 테스트는 Kotest `DescribeSpec` + `WebTestClient`로 작성합니다.
   - `GatewayRoutingTest`: 경로가 맞는 요청이 member로 그대로 전달되는지, 필터가 요청/응답 헤더를 추가하는지, 라우트가 없는 경로가 404인지
   - `AuthenticationFilterTest`: 유효/누락/형식 오류/위변조/만료 토큰별 통과·401, 역할별 통과·403, `X-Member-Id` 전달·위장 차단, 공개 경로 통과
+  - `GatewayResilienceTest`: 503 후 성공 시 재시도로 200, 계속 실패 시 총 4번 시도, 502/504 재시도, 500·POST는 재시도 안 함, 응답 지연 시 504, GET 타임아웃 재시도 (응답 타임아웃을 300ms로 낮춰 실행)
   - 테스트용 토큰은 `TestTokens`로 생성합니다.
 - MockWebServer 3는 OkHttp 5가 필요해, `build.gradle.kts`에서 Boot가 관리하는 OkHttp 버전(4.x)을 덮어씁니다.
 

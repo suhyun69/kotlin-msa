@@ -9,6 +9,11 @@ spring:
     gateway:
       server:
         webflux:
+          # --- 글로벌 타임아웃 (모든 라우트에 적용) ---
+          # 응답 없는 서비스를 무한정 기다리지 않고 빠르게 실패(504 Gateway Timeout)시킨다.
+          httpclient:
+            connect-timeout: 1000 # 다운스트림 서비스와 연결을 맺는 최대 시간 (ms)
+            response-timeout: 5s # 응답을 기다리는 최대 시간 (member 는 빠르므로 5초면 충분)
           # --- 모든 라우트에 기본으로 적용될 필터 ---
           default-filters:
             # 커스텀 필터 팩토리 이름 (클래스명)
@@ -30,6 +35,22 @@ spring:
                     value: gateway-service
                 # 축약 표기: "필터이름=인자1, 인자2"
                 - AddResponseHeader=X-Response-Source, gateway-service
+                # 일시적 장애(배포 중, 네트워크 순단) 극복용 재시도
+                - name: Retry
+                  args:
+                    retries: 3 # 최대 3번 재시도 (최초 요청 포함 총 4번)
+                    statuses: # 재시도할 응답 상태
+                      - BAD_GATEWAY # 502
+                      - SERVICE_UNAVAILABLE # 503
+                      - GATEWAY_TIMEOUT # 504
+                    series: [] # 기본값(5xx 전체) 해제: 500 같은 서버 버그는 재시도해도 같으므로 제외
+                    methods: # 멱등성이 보장되는 메서드만! (POST 재시도 = 중복 가입/주문 위험)
+                      - GET
+                    backoff: # 지수 백오프: 100ms -> 200ms -> 400ms (최대 500ms)
+                      firstBackoff: 100ms
+                      maxBackoff: 500ms
+                      factor: 2
+                      basedOnPreviousValue: true
             # (product/order 라우트는 해당 서비스를 만들 때 추가)
 
             # --- API 문서 라우트: /{서비스}/v3/api-docs → 서비스의 /v3/api-docs ---
@@ -40,6 +61,11 @@ spring:
                 - Path=/member/v3/api-docs
               filters:
                 - RewritePath=/member/v3/api-docs, /v3/api-docs
+              # --- 라우트별 타임아웃 재정의 ---
+              # 문서 생성은 첫 호출 때 느릴 수 있으므로 글로벌(5초)보다 길게 기다린다.
+              metadata:
+                response-timeout: 10000 # ms
+                connect-timeout: 2000 # ms
 
 # JWT 검증용 비밀 키. member 서비스와 반드시 같아야 한다.
 # 기본값은 로컬 개발용. 운영에서는 JWT_SECRET 환경변수로 주입 (05장 Config Server 에서 중앙 관리 예정)
