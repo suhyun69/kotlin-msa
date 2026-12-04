@@ -42,6 +42,18 @@ class GatewayRoutingTest @Autowired constructor(
             recorded.url.encodedPath shouldBe "/api/v1/members/1"
             recorded.method shouldBe "GET"
         }
+
+        it("AddRequestHeader/AddResponseHeader 필터가 헤더를 추가한다") {
+            memberServer.enqueue(MockResponse.Builder().code(200).body("{}").build())
+
+            webTestClient.get().uri("/api/v1/members/2")
+                .exchange()
+                .expectStatus().isOk
+                .expectHeader().valueEquals("X-Response-Source", "gateway-service")
+
+            val recorded = memberServer.takeRequest(5, TimeUnit.SECONDS)!!
+            recorded.headers["X-Request-Source"] shouldBe "gateway-service"
+        }
     }
 
     describe("OpenAPI 문서") {

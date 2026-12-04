@@ -17,6 +17,15 @@ spring:
               uri: ${MEMBER_SERVICE_URI:http://localhost:8081}
               predicates:
                 - Path=/api/v1/members/**
+              # 라우트 전용 필터 (게이트웨이 필터)
+              filters:
+                # 정식 표기: name + args
+                - name: AddRequestHeader
+                  args:
+                    name: X-Request-Source # 게이트웨이를 통과했다는 증표
+                    value: gateway-service
+                # 축약 표기: "필터이름=인자1, 인자2"
+                - AddResponseHeader=X-Response-Source, gateway-service
             # (product/order 라우트는 해당 서비스를 만들 때 추가)
 
             # --- API 문서 라우트: /{서비스}/v3/api-docs → 서비스의 /v3/api-docs ---

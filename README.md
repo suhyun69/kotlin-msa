@@ -8,7 +8,7 @@
 
 | 서비스 | 경로 | 설명 | 상태 |
 |---|---|---|---|
-| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 04장 01절 (라우팅) |
+| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 04장 02절 (라우팅 + 필터) |
 | member | [`member/`](member) | 회원 API | 03장 03절 (Kotest 단위/통합 테스트) |
 
 ```
@@ -53,6 +53,7 @@ kotlin-msa/
 | [03.02](https://wikidocs.net/298422) | JPA `@Entity` 설계, 회원 도메인 구현 | member (+ PostgreSQL, Flyway, Docker Compose) |
 | [03.03](https://wikidocs.net/298424) | Kotest 단위/통합 테스트 | member |
 | [04.01](https://wikidocs.net/298434) | Spring Cloud Gateway 구축, 라우팅 | gateway |
+| [04.02](https://wikidocs.net/298431) | 글로벌 필터, 라우트별 게이트웨이 필터 | gateway |
 
 > 인증/인가(04.03~)는 아직 반영하지 않았습니다.
 
@@ -108,6 +109,7 @@ GATEWAY_PORT=9000 make up
 | 테스트 `@Transactional` 롤백 | 사용 | `beforeEach { deleteAll() }` | Kotest에서는 테스트별 롤백이 적용되지 않음 |
 | Gateway 스타터 | `spring-cloud-starter-gateway` | `spring-cloud-starter-gateway-server-webflux` | 최신 Spring Cloud에서 이름 변경 |
 | Gateway 설정 키 | `spring.cloud.gateway.routes` | `spring.cloud.gateway.server.webflux.routes` | 최신 Spring Cloud에서 변경 |
+| 글로벌 필터 latency | 측정 로직 생략 | 요청 시작 시각으로 실제 측정, 가장 먼저 실행(`HIGHEST_PRECEDENCE`) | 전체 처리 시간을 로그로 확인 |
 | 미래 서비스 라우트 | product/order 라우트 미리 등록 | 서비스 생성 시 추가 | 없는 서비스로 라우팅하면 오류만 발생 |
 | 호스트 포트 | DB 5432 | DB 5433 | 로컬 다른 프로젝트와 충돌 회피 |
 
@@ -127,9 +129,13 @@ Spring Cloud Gateway(WebFlux/Netty 기반, 논블로킹)로 경로별 라우팅�
 
 ```
 gateway/src/main/kotlin/com/example/gateway
-└── GatewayApplication.kt
-gateway/src/main/resources/application.yml   # 라우팅 규칙
+├── GatewayApplication.kt
+└── filter/
+    └── GlobalLoggingFilter.kt               # 글로벌 필터 (모든 라우트)
+gateway/src/main/resources/application.yml   # 라우팅 규칙 + 라우트별 필터
 ```
+
+라우트는 **Predicate(IF: 어떤 요청을)** + **Filter(THEN: 어떤 사전/사후 작업을)** 로 구성됩니다.
 
 ### 라우팅 규칙 (`gateway/src/main/resources/application.yml`)
 
@@ -137,6 +143,21 @@ gateway/src/main/resources/application.yml   # 라우팅 규칙
 |---|---|---|
 | `member-service-route` | `/api/v1/members/**` | `${MEMBER_SERVICE_URI}` (기본 `http://localhost:8081`, compose에서는 `http://member:8080`) |
 | `member-api-docs-route` | `/member/v3/api-docs` | member의 `/v3/api-docs` (`RewritePath`) |
+
+### 필터
+
+| 종류 | 적용 범위 | 구현 | 동작 |
+|---|---|---|---|
+| 글로벌 필터 | 모든 라우트 | `GlobalLoggingFilter` (`@Component`) | 요청 ID·메서드·경로와 응답 상태·처리 시간(ms) 로깅 |
+| 게이트웨이 필터 | `member-service-route` | `AddRequestHeader` (정식 표기) | member로 가는 요청에 `X-Request-Source: gateway-service` 추가 |
+| 게이트웨이 필터 | `member-service-route` | `AddResponseHeader=...` (축약 표기) | 클라이언트 응답에 `X-Response-Source: gateway-service` 추가 |
+
+```bash
+curl -i http://localhost:8080/api/v1/members/1   # 응답 헤더에 X-Response-Source 확인
+make logs s=gateway                              # [Global Filter] 로그 확인
+```
+
+### 참고
 
 - 지금은 대상 주소를 고정해 두고, 05장에서 서비스 디스커버리(`lb://MEMBER-SERVICE`)로 바꿉니다.
 - 다른 서비스 라우트는 해당 서비스를 만들 때 추가합니다.
@@ -150,7 +171,7 @@ cd gateway
 ./gradlew test      # MockWebServer로 member를 대체해 라우팅 검증
 ```
 
-- 테스트(`GatewayRoutingTest`)는 Kotest `DescribeSpec` + `WebTestClient`로, 경로가 맞는 요청이 member로 그대로 전달되는지와 라우트가 없는 경로가 404인지 검증합니다.
+- 테스트(`GatewayRoutingTest`)는 Kotest `DescribeSpec` + `WebTestClient`로, 경로가 맞는 요청이 member로 그대로 전달되는지, 필터가 요청/응답 헤더를 추가하는지, 라우트가 없는 경로가 404인지 검증합니다.
 - MockWebServer 3는 OkHttp 5가 필요해, `build.gradle.kts`에서 Boot가 관리하는 OkHttp 버전(4.x)을 덮어씁니다.
 
 ## member 서비스
