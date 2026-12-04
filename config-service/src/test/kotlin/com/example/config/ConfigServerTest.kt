@@ -26,9 +26,10 @@ class ConfigServerTest(
                 jsonPath("$.propertySources", hasSize<Any>(2))
                 jsonPath("$.propertySources[0].name") { value("classpath:/config-repo/member-service.yml") }
                 jsonPath("$.propertySources[0].source['server.port']") { value(8080) }
-                jsonPath("$.propertySources[0].source['spring.jpa.hibernate.ddl-auto']") { value("validate") }
                 jsonPath("$.propertySources[1].name") { value("classpath:/config-repo/application.yml") }
                 jsonPath("$.propertySources[1].source['jwt.secret']") { exists() }
+                // DB 서비스 공통 설정(JPA·Flyway)은 application.yml 에 한 번만
+                jsonPath("$.propertySources[1].source['spring.jpa.hibernate.ddl-auto']") { value("validate") }
             }
         }
 
@@ -46,7 +47,7 @@ class ConfigServerTest(
         it("플레이스홀더는 해석하지 않고 그대로 내려준다 (클라이언트가 자신의 환경변수로 해석)") {
             mockMvc.get("/member-service/default").andExpect {
                 jsonPath("$.propertySources[0].source['spring.datasource.url']") {
-                    value("\${DB_URL:jdbc:postgresql://localhost:5432/member}")
+                    value("\${DB_URL:jdbc:postgresql://localhost:5433/member}")
                 }
             }
         }
@@ -65,7 +66,8 @@ class ConfigServerTest(
 
         it("prod 는 비밀 키·DB 정보에 기본값이 없고, refresh 엔드포인트를 열지 않는다") {
             mockMvc.get("/member-service/prod").andExpect {
-                jsonPath("$.propertySources[0].source['spring.datasource.url']") { value("\${DB_URL}") }
+                // 비밀 키·DB 접속 정보는 모든 서비스 공통이므로 application-prod.yml 에
+                jsonPath("$.propertySources[1].source['spring.datasource.url']") { value("\${DB_URL}") }
                 jsonPath("$.propertySources[1].source['jwt.secret']") { value("\${JWT_SECRET}") }
                 jsonPath("$.propertySources[3].source['management.endpoints.web.exposure.include']") {
                     value("health, info")
@@ -79,6 +81,18 @@ class ConfigServerTest(
                 jsonPath("$.propertySources[0].source['admin.email']") { value("\${ADMIN_EMAIL:admin@example.com}") }
                 jsonPath("$.propertySources[1].source['management.endpoints.web.exposure.include']") {
                     value("health, info, refresh, busrefresh")
+                }
+            }
+        }
+
+        it("이커머스 서비스(product/order/payment/shipping)는 각자의 DB 기본 주소를 받는다") {
+            mapOf("product" to 5434, "order" to 5435, "payment" to 5436, "shipping" to 5437).forEach { (name, port) ->
+                mockMvc.get("/$name-service/default").andExpect {
+                    status { isOk() }
+                    jsonPath("$.propertySources[0].name") { value("classpath:/config-repo/$name-service.yml") }
+                    jsonPath("$.propertySources[0].source['spring.datasource.url']") {
+                        value("\${DB_URL:jdbc:postgresql://localhost:$port/$name}")
+                    }
                 }
             }
         }

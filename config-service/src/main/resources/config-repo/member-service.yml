@@ -1,5 +1,5 @@
 # ============================================================
-# member-service 전용 설정
+# member-service 전용 설정 (JPA·Flyway 공통 설정은 application.yml)
 # ============================================================
 
 server:
@@ -7,16 +7,10 @@ server:
 
 spring:
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/member}
+    # 로컬 실행 기본값: docker compose 의 member-db (호스트 포트 5433)
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/member}
     username: ${DB_USERNAME:member}
     password: ${DB_PASSWORD:member}
-  jpa:
-    open-in-view: false
-    hibernate:
-      ddl-auto: validate # 스키마는 Flyway가 관리, Hibernate는 검증만
-  flyway:
-    enabled: true
-    locations: classpath:db/migration
 
 # JWT 발급 설정 (secret 은 공통 설정 application.yml 에 있음)
 jwt:

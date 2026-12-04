@@ -59,6 +59,37 @@ class GatewayRoutingTest @Autowired constructor(
         }
     }
 
+    describe("이커머스 서비스 라우트") {
+        // 경로 → 서비스. 각 서비스 자리에 같은 MockWebServer(commerceServer)를 둔다.
+        listOf(
+            "/api/v1/admin/products/1" to "product",
+            "/api/v1/orders/1" to "order",
+            "/api/v1/payments/1" to "payment",
+            "/api/v1/shipments/1" to "shipping",
+        ).forEach { (path, service) ->
+            it("$path 요청을 $service 서비스로 전달한다") {
+                commerceServer.enqueue(MockResponse.Builder().code(200).body("{}").build())
+
+                webTestClient.get().uri(path)
+                    .header("Authorization", TestTokens.bearer(1L, "USER", "ADMIN"))
+                    .exchange()
+                    .expectStatus().isOk
+
+                commerceServer.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath shouldBe path
+            }
+        }
+
+        it("상품 조회(/api/v1/products/**)는 토큰 없이도 통과한다") {
+            commerceServer.enqueue(MockResponse.Builder().code(200).body("[]").build())
+
+            webTestClient.get().uri("/api/v1/products?keyword=키보드")
+                .exchange()
+                .expectStatus().isOk
+
+            commerceServer.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath shouldBe "/api/v1/products"
+        }
+    }
+
     describe("OpenAPI 문서") {
         it("/member/v3/api-docs 를 member 의 /v3/api-docs 로 전달한다") {
             memberServer.enqueue(
@@ -99,6 +130,7 @@ class GatewayRoutingTest @Autowired constructor(
 }) {
     companion object {
         private val memberServer = MockWebServer().apply { start() }
+        private val commerceServer = MockWebServer().apply { start() }
 
         @JvmStatic
         @DynamicPropertySource
@@ -106,6 +138,11 @@ class GatewayRoutingTest @Autowired constructor(
             // lb://member-service 가 MockWebServer 를 가리키도록 SimpleDiscoveryClient 에 인스턴스 등록
             registry.add("spring.cloud.discovery.client.simple.instances.member-service[0].uri") {
                 memberServer.url("/").toString().removeSuffix("/")
+            }
+            listOf("product", "order", "payment", "shipping").forEach { name ->
+                registry.add("spring.cloud.discovery.client.simple.instances.$name-service[0].uri") {
+                    commerceServer.url("/").toString().removeSuffix("/")
+                }
             }
         }
     }

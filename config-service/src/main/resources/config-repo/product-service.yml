@@ -1,0 +1,13 @@
+# ============================================================
+# product-service 전용 설정 (JPA·Flyway 공통 설정은 application.yml)
+# ============================================================
+
+server:
+  port: 8080
+
+spring:
+  datasource:
+    # 로컬 실행 기본값: docker compose 의 product-db (호스트 포트 5434)
+    url: ${DB_URL:jdbc:postgresql://localhost:5434/product}
+    username: ${DB_USERNAME:product}
+    password: ${DB_PASSWORD:product}

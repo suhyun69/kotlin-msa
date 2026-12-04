@@ -1,0 +1,13 @@
+# ============================================================
+# order-service 전용 설정 (JPA·Flyway 공통 설정은 application.yml)
+# ============================================================
+
+server:
+  port: 8080
+
+spring:
+  datasource:
+    # 로컬 실행 기본값: docker compose 의 order-db (호스트 포트 5435)
+    url: ${DB_URL:jdbc:postgresql://localhost:5435/order}
+    username: ${DB_USERNAME:order}
+    password: ${DB_PASSWORD:order}

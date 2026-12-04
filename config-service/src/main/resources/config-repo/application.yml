@@ -26,6 +26,15 @@ spring:
       kafka:
         binder:
           brokers: ${KAFKA_BROKERS:localhost:9094}
+  # --- DB 를 쓰는 서비스 공통 (member, product, order, payment, shipping) ---
+  # 접속 정보(spring.datasource.*)는 서비스마다 다르므로 {서비스명}.yml 에 둔다
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate # 스키마는 Flyway가 관리, Hibernate는 검증만
+  flyway:
+    enabled: true
+    locations: classpath:db/migration # 마이그레이션 SQL 은 각 서비스가 소유
 
 # JWT 비밀 키: member(발급)와 gateway(검증)가 반드시 같아야 하므로 공통 설정에서 한 번만 관리
 # 기본값은 로컬 개발·테스트용. prod 프로파일은 기본값 없이 JWT_SECRET 환경변수 필수 (application-prod.yml)

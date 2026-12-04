@@ -6,6 +6,18 @@
 jwt:
   secret: ${JWT_SECRET}
 
+spring:
+  # 운영 DB 접속 정보는 기본값 없이 환경변수 필수 (없으면 기동 실패). DB 를 쓰는 모든 서비스에 적용
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+
+# API 문서(/v3/api-docs) 비공개 (모든 서비스)
+springdoc:
+  api-docs:
+    enabled: false
+
 # refresh/busrefresh 엔드포인트는 노출하지 않는다 (공통 설정의 health, info 만).
 # 설정 변경은 config-service 의 파일 감시 → Spring Cloud Bus 로 전파된다.
 

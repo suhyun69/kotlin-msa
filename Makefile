@@ -2,9 +2,13 @@
 
 GATEWAY_PORT ?= 8080
 MEMBER_PORT ?= 8081
+PRODUCT_PORT ?= 8082
+ORDER_PORT ?= 8083
+PAYMENT_PORT ?= 8084
+SHIPPING_PORT ?= 8085
 CONSUL_PORT ?= 8500
 CONFIG_PORT ?= 8888
-export GATEWAY_PORT MEMBER_PORT CONSUL_PORT CONFIG_PORT
+export GATEWAY_PORT MEMBER_PORT PRODUCT_PORT ORDER_PORT PAYMENT_PORT SHIPPING_PORT CONSUL_PORT CONFIG_PORT
 
 # 헬스 체크 대기: $(call wait_up,이름,URL)
 define wait_up
@@ -27,13 +31,21 @@ define wait_passing
 	echo " → 시간 초과. http://localhost:$(CONSUL_PORT) 에서 확인하세요."; exit 1
 endef
 
-## Consul·DB → config-service → member(Flyway 스키마 초기화) → gateway 기동(설정 수신, Consul 등록), 헬스 체크 통과까지 대기
+## Consul·DB → config-service → 각 서비스(Flyway 스키마 초기화) → gateway 기동(설정 수신, Consul 등록), 헬스 체크 통과까지 대기
 up:
 	docker compose up -d --build
 	$(call wait_up,config-service,http://localhost:$(CONFIG_PORT)/actuator/health)
 	$(call wait_up,member,http://localhost:$(MEMBER_PORT)/actuator/health)
+	$(call wait_up,product,http://localhost:$(PRODUCT_PORT)/actuator/health)
+	$(call wait_up,order,http://localhost:$(ORDER_PORT)/actuator/health)
+	$(call wait_up,payment,http://localhost:$(PAYMENT_PORT)/actuator/health)
+	$(call wait_up,shipping,http://localhost:$(SHIPPING_PORT)/actuator/health)
 	$(call wait_up,gateway,http://localhost:$(GATEWAY_PORT)/actuator/health)
 	$(call wait_passing,member-service)
+	$(call wait_passing,product-service)
+	$(call wait_passing,order-service)
+	$(call wait_passing,payment-service)
+	$(call wait_passing,shipping-service)
 	@echo "Consul UI: http://localhost:$(CONSUL_PORT)"
 	@echo "프로파일: $(or $(SPRING_PROFILES_ACTIVE),dev)"
 	@echo "Config Server: http://localhost:$(CONFIG_PORT)/member-service/$(or $(SPRING_PROFILES_ACTIVE),dev)"
@@ -55,6 +67,6 @@ ps:
 clean:
 	docker compose down -v
 
-## psql 접속
+## psql 접속 (예: make db s=order, 기본은 member)
 db:
-	docker compose exec member-db psql -U member -d member
+	docker compose exec $(or $(s),member)-db psql -U $(or $(s),member) -d $(or $(s),member)

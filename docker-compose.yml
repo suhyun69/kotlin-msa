@@ -106,6 +106,162 @@ services:
     ports:
       - "${MEMBER_PORT:-8081}:8080"
 
+  # --- 상품 서비스 + 전용 DB (Database per Service) ---
+  product-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: product
+      POSTGRES_USER: product
+      POSTGRES_PASSWORD: product
+    ports:
+      - "${PRODUCT_DB_PORT:-5434}:5432"
+    volumes:
+      - product-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U product -d product"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  product:
+    build: ./product
+    depends_on:
+      product-db:
+        condition: service_healthy
+      consul:
+        condition: service_healthy
+      config-service:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      CONFIG_SERVER_URI: http://config-service:8888
+      KAFKA_BROKERS: kafka:9092
+      DB_URL: jdbc:postgresql://product-db:5432/product
+      DB_USERNAME: product
+      DB_PASSWORD: product
+      CONSUL_HOST: consul
+    ports:
+      - "${PRODUCT_PORT:-8082}:8080"
+
+  # --- 주문 서비스 + 전용 DB (Database per Service) ---
+  order-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: order
+      POSTGRES_USER: order
+      POSTGRES_PASSWORD: order
+    ports:
+      - "${ORDER_DB_PORT:-5435}:5432"
+    volumes:
+      - order-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U order -d order"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  order:
+    build: ./order
+    depends_on:
+      order-db:
+        condition: service_healthy
+      consul:
+        condition: service_healthy
+      config-service:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      CONFIG_SERVER_URI: http://config-service:8888
+      KAFKA_BROKERS: kafka:9092
+      DB_URL: jdbc:postgresql://order-db:5432/order
+      DB_USERNAME: order
+      DB_PASSWORD: order
+      CONSUL_HOST: consul
+    ports:
+      - "${ORDER_PORT:-8083}:8080"
+
+  # --- 결제 서비스 + 전용 DB (Database per Service) ---
+  payment-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: payment
+      POSTGRES_USER: payment
+      POSTGRES_PASSWORD: payment
+    ports:
+      - "${PAYMENT_DB_PORT:-5436}:5432"
+    volumes:
+      - payment-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payment -d payment"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  payment:
+    build: ./payment
+    depends_on:
+      payment-db:
+        condition: service_healthy
+      consul:
+        condition: service_healthy
+      config-service:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      CONFIG_SERVER_URI: http://config-service:8888
+      KAFKA_BROKERS: kafka:9092
+      DB_URL: jdbc:postgresql://payment-db:5432/payment
+      DB_USERNAME: payment
+      DB_PASSWORD: payment
+      CONSUL_HOST: consul
+    ports:
+      - "${PAYMENT_PORT:-8084}:8080"
+
+  # --- 배송 서비스 + 전용 DB (Database per Service) ---
+  shipping-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: shipping
+      POSTGRES_USER: shipping
+      POSTGRES_PASSWORD: shipping
+    ports:
+      - "${SHIPPING_DB_PORT:-5437}:5432"
+    volumes:
+      - shipping-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shipping -d shipping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  shipping:
+    build: ./shipping
+    depends_on:
+      shipping-db:
+        condition: service_healthy
+      consul:
+        condition: service_healthy
+      config-service:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      CONFIG_SERVER_URI: http://config-service:8888
+      KAFKA_BROKERS: kafka:9092
+      DB_URL: jdbc:postgresql://shipping-db:5432/shipping
+      DB_USERNAME: shipping
+      DB_PASSWORD: shipping
+      CONSUL_HOST: consul
+    ports:
+      - "${SHIPPING_PORT:-8085}:8080"
+
   gateway:
     build: ./gateway
     depends_on:
@@ -116,6 +272,14 @@ services:
       kafka:
         condition: service_healthy
       member:
+        condition: service_started
+      product:
+        condition: service_started
+      order:
+        condition: service_started
+      payment:
+        condition: service_started
+      shipping:
         condition: service_started
     environment:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
@@ -128,3 +292,7 @@ services:
 
 volumes:
   member-db-data:
+  product-db-data:
+  order-db-data:
+  payment-db-data:
+  shipping-db-data:

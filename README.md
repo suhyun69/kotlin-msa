@@ -10,6 +10,10 @@
 |---|---|---|---|
 | gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 05절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시, 프로파일) |
 | member | [`member/`](member) | 회원 API | 05장 05절 (역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
+| product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 독립 서비스 (연동은 06·07장) |
+| order | [`order/`](order) | 주문 API (주문 생성·취소, 상태 전이) | 독립 서비스 (연동은 06·07장) |
+| payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 독립 서비스 (연동은 06·07장) |
+| shipping | [`shipping/`](shipping) | 배송 API (발송·배송 완료·추적) | 독립 서비스 (연동은 06·07장) |
 | config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) + 설정 변경 감지·Bus 방송, 프로파일별 설정 | 05장 05절 |
 | consul | `docker-compose.yml` | 서비스 디스커버리 (HashiCorp Consul) | 05장 02절 |
 | kafka | `docker-compose.yml` | 메시지 브로커 (Spring Cloud Bus 전파용, KRaft 단일 노드) | 05장 04절 |
@@ -20,14 +24,20 @@
                          ┌──────────── consul :8500 ◀──────────────┐                 │
                          │ ② lb://member-service 조회     ① 기동 시 등록 + 헬스 체크  │
                          ▼                                         │                 │
-클라이언트 ──▶ gateway :8080 ──(/api/v1/members/**, /api/v1/admin/members/**)──▶ member :8081 ──▶ member-db :5433
+클라이언트 ──▶ gateway :8080 ──┬─(/api/v1/members/**)───▶ member   :8081 ──▶ member-db   :5433
+                               ├─(/api/v1/products/**)──▶ product  :8082 ──▶ product-db  :5434
+                               ├─(/api/v1/orders/**)────▶ order    :8083 ──▶ order-db    :5435
+                               ├─(/api/v1/payments/**)──▶ payment  :8084 ──▶ payment-db  :5436
+                               └─(/api/v1/shipments/**)─▶ shipping :8085 ──▶ shipping-db :5437
+                                 (관리자 API /api/v1/admin/{members|products|orders|payments|shipments}/** 도 같은 서비스로)
 
-설정 변경 시: config-repo 파일 수정 ─▶ config-service(파일 감시) ─▶ kafka :9094 (springCloudBus 토픽) ─▶ member·gateway 자동 리프레시
+설정 변경 시: config-repo 파일 수정 ─▶ config-service(파일 감시) ─▶ kafka :9094 (springCloudBus 토픽) ─▶ 모든 서비스 자동 리프레시
 ```
 
 클라이언트는 게이트웨이(8080)만 호출하며, 내부 서비스 주소를 알 필요가 없습니다.
-게이트웨이도 member 주소를 고정해 두지 않고, Consul에서 서비스 이름(`member-service`)으로 조회합니다.
-member·gateway의 설정(DB, JWT, 라우팅 등)은 각 서비스가 아닌 config-service에서 한곳에 관리합니다.
+게이트웨이도 서비스 주소를 고정해 두지 않고, Consul에서 서비스 이름(`member-service`, `product-service` 등)으로 조회합니다.
+서비스마다 전용 DB를 가지며(Database per Service), 다른 서비스의 데이터는 ID로만 참조합니다.
+각 서비스의 설정(DB, JWT, 라우팅 등)은 각 서비스가 아닌 config-service에서 한곳에 관리합니다.
 
 ## 인증·인가 흐름 (JWT + RBAC)
 
@@ -46,9 +56,9 @@ member·gateway의 설정(DB, JWT, 라우팅 등)은 각 서비스가 아닌 con
 
 | 설정 | 경로 | 조건 |
 |---|---|---|
-| `security.public-paths` | `/api/v1/members/join`, `/api/v1/members/login`, `/*/v3/api-docs` | 토큰 불필요 |
+| `security.public-paths` | `/api/v1/members/join`, `/api/v1/members/login`, `/api/v1/products/**`, `/*/v3/api-docs` | 토큰 불필요 |
 | `security.required-roles` | `/api/v1/admin/**` | `ADMIN` |
-| `security.required-roles` | `/api/v1/orders/**` | `USER` (order 서비스 추가 대비) |
+| `security.required-roles` | `/api/v1/orders/**`, `/api/v1/payments/**`, `/api/v1/shipments/**` | `USER` |
 | (그 외) | | 유효한 토큰만 있으면 통과 |
 
 - 역할: 가입하면 항상 `USER`입니다. `ADMIN`은 member 기동 시 `admin.email`/`admin.password` 설정으로만 생성되며, dev 프로파일 기본값은 `admin@example.com` / `admin1234`(로컬 개발용)입니다. prod는 `ADMIN_EMAIL`/`ADMIN_PASSWORD` 환경변수를 줄 때만 생성합니다.
@@ -92,7 +102,7 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 
 ```
 kotlin-msa/
-├── docker-compose.yml   # consul + kafka + config-service + member-db(PostgreSQL) + member + gateway
+├── docker-compose.yml   # consul + kafka + config-service + 서비스별 DB(PostgreSQL) + 각 서비스 + gateway
 ├── Makefile             # make up / down / clean ...
 ├── config-service/      # 중앙 설정 서버 (독립 Gradle 프로젝트)
 │   ├── Dockerfile
@@ -100,9 +110,11 @@ kotlin-msa/
 ├── gateway/             # API 게이트웨이 (독립 Gradle 프로젝트)
 │   ├── Dockerfile
 │   └── src/
-└── member/              # 회원 서비스 (독립 Gradle 프로젝트)
-    ├── Dockerfile
-    └── src/
+├── member/              # 회원 서비스 (독립 Gradle 프로젝트)
+├── product/             # 상품 서비스
+├── order/               # 주문 서비스
+├── payment/             # 결제 서비스
+└── shipping/            # 배송 서비스   (모두 Dockerfile + src/ 구조 동일)
 ```
 
 - 각 서비스는 자체 Gradle Wrapper를 가진 독립 프로젝트이며, 서비스 디렉터리에서 `./gradlew`로 빌드합니다.
@@ -125,6 +137,7 @@ kotlin-msa/
 | [05.03](https://wikidocs.net/298436) | Spring Cloud Config Server 중앙 설정 관리 | config-service, gateway, member |
 | [05.04](https://wikidocs.net/298437) | 설정 형상 관리, 동적 리프레시(`/actuator/refresh`), Spring Cloud Bus(Kafka) 전파 | config-service, gateway, member, kafka |
 | [05.05](https://wikidocs.net/298440) | 환경 분리(dev, prod): 프로파일별 설정 파일 | config-service, gateway, member |
+| (추가) | 이커머스 서비스: 상품·주문·결제·배송 (독립 서비스, member 구조를 따름) | product, order, payment, shipping, gateway, config-service |
 
 ## 빠른 시작
 
@@ -138,19 +151,19 @@ make up
 
 1. Consul, Kafka, PostgreSQL 컨테이너 구동 (헬스 체크 통과까지 대기)
 2. config-service 이미지 빌드 및 기동 → Consul에 `config-service`로 등록, 설정 폴더 감시 시작
-3. member 이미지 빌드 및 기동 → config-service에서 설정을 받아오고, Flyway가 스키마 초기화, Consul에 `member-service`로 등록
+3. member·product·order·payment·shipping 이미지 빌드 및 기동 → config-service에서 설정을 받아오고, Flyway가 각자의 DB 스키마 초기화, Consul에 `{서비스}-service`로 등록
 4. gateway 이미지 빌드 및 기동 → config-service에서 설정을 받아오고, Consul에 `gateway-service`로 등록
-5. config-service, member, gateway의 `/actuator/health`가 `UP`이 될 때까지 대기
-6. Consul의 member 헬스 체크가 `passing`이 될 때까지 대기 (게이트웨이는 passing 인스턴스로만 라우팅)
+5. 모든 서비스의 `/actuator/health`가 `UP`이 될 때까지 대기
+6. Consul의 각 서비스 헬스 체크가 `passing`이 될 때까지 대기 (게이트웨이는 passing 인스턴스로만 라우팅)
 
 | 명령 | 설명 |
 |---|---|
-| `make up` | Consul + config-service + DB + 스키마 초기화 + member + gateway 기동 |
+| `make up` | Consul + Kafka + config-service + 서비스별 DB + 스키마 초기화 + 모든 서비스 + gateway 기동 |
 | `make down` | 중지 (DB 데이터 유지) |
 | `make clean` | 중지 + DB 볼륨 삭제 |
 | `make logs` | 전체 로그 보기 (`make logs s=gateway`처럼 서비스 지정 가능) |
 | `make ps` | 컨테이너 상태 |
-| `make db` | psql 접속 |
+| `make db` | psql 접속 (기본 member, `make db s=order`처럼 서비스 지정) |
 
 호스트 포트 기본값과 변경용 환경변수:
 
@@ -158,7 +171,9 @@ make up
 |---|---|---|
 | gateway | `8080` | `GATEWAY_PORT` |
 | member | `8081` | `MEMBER_PORT` |
+| product / order / payment / shipping | `8082` / `8083` / `8084` / `8085` | `PRODUCT_PORT` / `ORDER_PORT` / `PAYMENT_PORT` / `SHIPPING_PORT` |
 | member-db | `5433` | `MEMBER_DB_PORT` |
+| product-db / order-db / payment-db / shipping-db | `5434` / `5435` / `5436` / `5437` | `PRODUCT_DB_PORT` / `ORDER_DB_PORT` / `PAYMENT_DB_PORT` / `SHIPPING_DB_PORT` |
 | consul (UI·API) | `8500` | `CONSUL_PORT` |
 | config-service | `8888` | `CONFIG_PORT` |
 | kafka (호스트용 리스너) | `9094` | `KAFKA_PORT` |
@@ -190,7 +205,7 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | Gateway 스타터 | `spring-cloud-starter-gateway` | `spring-cloud-starter-gateway-server-webflux` | 최신 Spring Cloud에서 이름 변경 |
 | Gateway 설정 키 | `spring.cloud.gateway.routes` | `spring.cloud.gateway.server.webflux.routes` | 최신 Spring Cloud에서 변경 |
 | 글로벌 필터 latency | 측정 로직 생략 | 요청 시작 시각으로 실제 측정, 가장 먼저 실행(`HIGHEST_PRECEDENCE`) | 전체 처리 시간을 로그로 확인 |
-| 미래 서비스 라우트 | product/order 라우트 미리 등록 | 서비스 생성 시 추가 | 없는 서비스로 라우팅하면 오류만 발생 |
+| 미래 서비스 라우트 | product/order 라우트 미리 등록 | 서비스 생성 시 추가 (이후 product·order·payment·shipping 추가) | 없는 서비스로 라우팅하면 오류만 발생 |
 | 호스트 포트 | DB 5432 | DB 5433 | 로컬 다른 프로젝트와 충돌 회피 |
 | 로그인 구현 | 흐름만 설명 (member 코드 없음) | 비밀번호(BCrypt) 컬럼·`/login`·JWT 발급(`JwtProvider`) 구현, `/me` 추가 | 실제로 토큰을 발급해 전체 흐름을 검증 |
 | 공개 경로 판별 | `path.contains("/join")` 등 문자열 포함 | 경로 패턴 목록(`PathPattern`)으로 정확히 일치 | `/api/v1/orders/join-x` 같은 경로가 우회되는 문제 방지 |
@@ -204,7 +219,7 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 공개 경로 설정 | 코드에 하드코딩 | `security.public-paths`(yml)로 이동 | 역할 규칙과 함께 설정에서 관리 |
 | 토큰 파싱 | 인증·인가에서 각각 파싱 | 한 번 파싱한 Claims 재사용 | 서명 검증 중복 제거 |
 | 타임아웃 설정 키 | `spring.cloud.gateway.httpclient.*` | `spring.cloud.gateway.server.webflux.httpclient.*` | 최신 Spring Cloud에서 변경 |
-| 재시도 적용 대상 | product 라우트 (예시) | member 라우트 (GET만) | product 서비스는 아직 없음 |
+| 재시도 적용 대상 | product 라우트 (예시) | `default-filters`로 모든 라우트 (GET만) | 서비스가 늘어 라우트마다 같은 필터를 반복하지 않도록 |
 | 재시도 상태 코드 | `statuses`만 지정 (기본 `series: SERVER_ERROR`가 남아 500도 재시도됨) | `series: []`로 해제해 502/503/504만 재시도 | 500(서버 버그)은 재시도해도 결과가 같음 |
 | 라우트별 타임아웃 예시 | 가상의 느린 서비스 라우트 | 문서 라우트(`member-api-docs-route`)에 10초 | 실제 있는 라우트로 확인 |
 | 서비스 디스커버리 | 05.01 Eureka 구축 후 05.02에서 Consul로 전환 | 처음부터 Consul | Eureka 단계 생략 |
@@ -231,6 +246,9 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 설정 파일 우선순위 | 서비스 파일 > 프로파일 공통 파일 | 프로파일 공통 파일 > 서비스 파일 | 실제 Config Server 동작 (테스트로 확인) |
 | prod 비밀 값 | `'{cipher}...'` 암호화 | 기본값 없는 `${JWT_SECRET}`, `${DB_PASSWORD}` 등 환경변수 필수 | 암호화는 다루지 않음. 값이 없으면 기동 실패로 사고 방지 |
 | prod 노출 축소 | - | refresh 엔드포인트, Swagger UI, API 문서 비공개 | 운영 공격면 축소 |
+| 이커머스 서비스 | 장마다 product/order 일부 코드만 등장 | 상품·주문·결제·배송을 독립 서비스로 먼저 완성 (서비스 간 호출 없음) | 서비스 간 연동(06장 동기 호출, 07장 이벤트)을 붙일 토대 |
+| 주문 상품 정보 | 상품 서비스 조회 | 클라이언트가 보낸 상품명·단가를 스냅샷으로 저장 (검증 없음) | 연동 전 단계. 06장에서 상품 서비스 조회로 검증 예정 |
+| DB 공통 설정 | 서비스마다 반복 | JPA·Flyway 설정은 `application.yml`, prod DB 접속 정보(`${DB_URL}` 등)는 `application-prod.yml`에 한 번만 | DB를 쓰는 서비스가 5개로 늘어 중복 제거 |
 
 ## API 문서 (Swagger UI)
 
@@ -367,7 +385,7 @@ cd config-service
 ./gradlew test      # Consul 없이, 설정 파일 제공 여부 검증
 ```
 
-- `ConfigServerTest`: 서비스별로 전용 + 공통 설정을 우선순위대로 돌려주는지, 플레이스홀더를 그대로 두는지, 전용 파일이 없는 서비스는 공통 설정만 받는지, 프로파일별 4개 파일 우선순위, prod(기본값 없음·refresh 닫힘)·dev(관리자 계정·refresh 열림) 설정
+- `ConfigServerTest`: 서비스별로 전용 + 공통 설정을 우선순위대로 돌려주는지, 플레이스홀더를 그대로 두는지, 전용 파일이 없는 서비스는 공통 설정만 받는지, 프로파일별 4개 파일 우선순위, prod(기본값 없음·refresh 닫힘)·dev(관리자 계정·refresh 열림) 설정, 이커머스 서비스별 DB 기본 주소
 - 테스트에서는 Kafka가 없으므로 Consul과 함께 Spring Cloud Bus도 끕니다(`spring.cloud.bus.enabled: false`, member·gateway도 동일). Bus 전파는 `make up` 환경에서 확인합니다.
 
 ## gateway 서비스
@@ -394,7 +412,11 @@ gateway/src/main/resources/application.yml   # 서비스 이름 + Config Server 
 | 라우트 ID | 경로 | 대상 |
 |---|---|---|
 | `member-service-route` | `/api/v1/members/**`, `/api/v1/admin/members/**` | `lb://member-service` (Consul에서 조회) |
-| `member-api-docs-route` | `/member/v3/api-docs` | `lb://member-service`의 `/v3/api-docs` (`RewritePath`) |
+| `product-service-route` | `/api/v1/products/**`, `/api/v1/admin/products/**` | `lb://product-service` |
+| `order-service-route` | `/api/v1/orders/**`, `/api/v1/admin/orders/**` | `lb://order-service` |
+| `payment-service-route` | `/api/v1/payments/**`, `/api/v1/admin/payments/**` | `lb://payment-service` |
+| `shipping-service-route` | `/api/v1/shipments/**`, `/api/v1/admin/shipments/**` | `lb://shipping-service` |
+| `{서비스}-api-docs-route` | `/{member\|product\|order\|payment\|shipping}/v3/api-docs` | 각 서비스의 `/v3/api-docs` (`RewritePath`) |
 
 ### 서비스 디스커버리 (Consul)
 
@@ -416,8 +438,8 @@ curl -s 'localhost:8500/v1/health/service/member-service?passing' # 정상 인�
 |---|---|---|---|
 | `httpclient.connect-timeout` | 전체 (글로벌) | 1000ms | 연결이 1초 안에 안 되면 실패 |
 | `httpclient.response-timeout` | 전체 (글로벌) | 5s | 5초 안에 응답이 없으면 **504 Gateway Timeout** (빠른 실패) |
-| 라우트 `metadata` | `member-api-docs-route` | 응답 10초 / 연결 2초 | 라우트별로 글로벌 값 재정의 |
-| `Retry` 필터 | `member-service-route` | 최대 3회, 100→200→400ms 백오프 (최대 500ms) | **GET만**, 502/503/504·연결 오류·타임아웃일 때 재시도 |
+| 라우트 `metadata` | `*-api-docs-route` | 응답 10초 / 연결 2초 | 라우트별로 글로벌 값 재정의 |
+| `Retry` 필터 | 모든 라우트 (`default-filters`) | 최대 3회, 100→200→400ms 백오프 (최대 500ms) | **GET만**, 502/503/504·연결 오류·타임아웃일 때 재시도 |
 
 - POST 등 멱등하지 않은 요청은 재시도하지 않습니다. (중복 가입·주문·결제 위험)
 - 500은 재시도하지 않습니다. (서버 버그라 다시 보내도 결과가 같음)
@@ -436,8 +458,8 @@ docker compose start member
 |---|---|---|---|
 | 글로벌 필터 | 모든 라우트 | `GlobalLoggingFilter` (`@Component`) | 요청 ID·메서드·경로와 응답 상태·처리 시간(ms) 로깅 |
 | 기본 필터 (`default-filters`) | 모든 라우트 | `AuthenticationFilter` (`AbstractGatewayFilterFactory`) | JWT 검증(실패 401) → 역할 검사(실패 403) → `X-Member-Id` 추가 |
-| 게이트웨이 필터 | `member-service-route` | `AddRequestHeader` (정식 표기) | member로 가는 요청에 `X-Request-Source: gateway-service` 추가 |
-| 게이트웨이 필터 | `member-service-route` | `AddResponseHeader=...` (축약 표기) | 클라이언트 응답에 `X-Response-Source: gateway-service` 추가 |
+| 기본 필터 (`default-filters`) | 모든 라우트 | `AddRequestHeader` (정식 표기) | 서비스로 가는 요청에 `X-Request-Source: gateway-service` 추가 |
+| 기본 필터 (`default-filters`) | 모든 라우트 | `AddResponseHeader=...` (축약 표기) | 클라이언트 응답에 `X-Response-Source: gateway-service` 추가 |
 
 ```bash
 curl -i http://localhost:8080/api/v1/members/1   # 응답 헤더에 X-Response-Source 확인
@@ -446,7 +468,7 @@ make logs s=gateway                              # [Global Filter] 로그 확인
 
 ### 참고
 
-- 다른 서비스 라우트는 해당 서비스를 만들 때 추가합니다.
+- 서비스가 5개로 늘면서 라우트마다 반복되던 `AddRequestHeader`·`AddResponseHeader`·`Retry`를 `default-filters`로 옮겼습니다. 라우트별로 다르게 하려면 라우트의 `filters`에 다시 적습니다.
 - 최신 Spring Cloud Gateway에서는 라우트 설정 키가 `spring.cloud.gateway.server.webflux.routes`입니다. (책의 `spring.cloud.gateway.routes`에서 변경됨)
 
 ### 로컬 실행 / 테스트
@@ -459,7 +481,7 @@ docker compose up -d consul kafka config-service   # 서비스 디스커버리 +
 ```
 
 - 테스트는 Kotest `DescribeSpec` + `WebTestClient`로 작성합니다.
-  - `GatewayRoutingTest`: 경로가 맞는 요청이 member로 그대로 전달되는지, 필터가 요청/응답 헤더를 추가하는지, 라우트가 없는 경로가 404인지
+  - `GatewayRoutingTest`: 경로가 맞는 요청이 member·product·order·payment·shipping으로 그대로 전달되는지, 상품 조회는 토큰 없이 통과하는지, 필터가 요청/응답 헤더를 추가하는지, 라우트가 없는 경로가 404인지
   - `AuthenticationFilterTest`: 유효/누락/형식 오류/위변조/만료 토큰별 통과·401, 역할별 통과·403, `X-Member-Id` 전달·위장 차단, 공개 경로 통과
   - `GatewayResilienceTest`: 503 후 성공 시 재시도로 200, 계속 실패 시 총 4번 시도, 502/504 재시도, 500·POST는 재시도 안 함, 응답 지연 시 504, GET 타임아웃 재시도 (응답 타임아웃을 300ms로 낮춰 실행)
   - `ConfigRefreshTest`: 실행 중 역할 규칙 추가 후 리프레시하면 200 → 403, 비밀 키 교체 후 리프레시하면 이전 키 토큰 401·새 키 토큰 통과 (Config Server 대신 Environment에 직접 값을 넣고 `/actuator/refresh`와 같은 재바인딩·`@RefreshScope` 갱신 수행)
@@ -540,3 +562,111 @@ cd member
 
 게이트웨이(8080)를 통해 호출합니다. 호출 예시는 [인증·인가 흐름](#인증인가-흐름-jwt--rbac)을 참고하세요.
 Swagger UI에서는 로그인 API로 받은 `accessToken`을 우측 상단 **Authorize** 버튼에 입력하면 인증이 필요한 API도 "Try it out"으로 호출할 수 있습니다.
+
+## 이커머스 서비스 (product · order · payment · shipping)
+
+member와 같은 구조(독립 Gradle 프로젝트, `api`/`service`/`domain` 패키지, PostgreSQL + Flyway, Kotest + Testcontainers)로 만든 네 서비스입니다.
+지금은 **서로 호출하지 않는 독립 서비스**이며, 다른 서비스의 데이터는 ID로만 참조합니다. (상품 ID, 주문 ID, 회원 ID)
+서비스 간 연동(주문 시 재고 확인, 결제 완료 → 주문 상태 변경 → 배송 생성 등)은 06장(동기 호출·서킷 브레이커), 07장(이벤트)에서 붙입니다.
+
+```
+일반적인 구매 흐름 (지금은 각 단계를 API로 직접 호출)
+상품 조회 ─▶ 주문 생성(CREATED) ─▶ 결제 승인(APPROVED) ─▶ 주문 PAID ─▶ 배송 생성(READY)
+         ─▶ 발송(SHIPPED, 운송장) ─▶ 주문 SHIPPING ─▶ 배송 완료(DELIVERED) ─▶ 주문 DELIVERED
+```
+
+- 고객 API는 회원 ID를 게이트웨이가 넣어 주는 `X-Member-Id` 헤더로 받고, **자기 데이터만** 보입니다. (다른 회원의 주문·결제·배송은 404)
+- 헤더 없이 서비스에 직접 호출하면 401, 잘못된 값은 400, 없는 리소스는 404, 상태 전이 위반·중복은 409를 반환합니다. (`GlobalExceptionHandler`)
+- 관리자 API(`/api/v1/admin/**`)는 게이트웨이가 `ADMIN` 역할을 검사합니다.
+
+### product (상품)
+
+| Method | Path | 설명 | 인증 |
+|---|---|---|---|
+| GET | `/api/v1/products?keyword=&page=&size=` | 판매 중 상품 목록 (이름 검색, 페이징, 최신순) | 공개 |
+| GET | `/api/v1/products/{productId}` | 상품 상세 (품절 여부 포함) | 공개 |
+| GET | `/api/v1/admin/products` | 전체 상품 (판매 중지 포함) | `ADMIN` |
+| POST | `/api/v1/admin/products` | 상품 등록 (201) | `ADMIN` |
+| PUT | `/api/v1/admin/products/{productId}` | 이름·설명·가격 수정 | `ADMIN` |
+| PATCH | `/api/v1/admin/products/{productId}/stock` | 재고 수량 변경 | `ADMIN` |
+| PATCH | `/api/v1/admin/products/{productId}/status` | 판매 상태 변경 (`ON_SALE` / `STOPPED`) | `ADMIN` |
+
+- 도메인에 `decreaseStock`/`increaseStock`(재고 차감·복구)을 미리 두었습니다. 주문 연동 시 사용합니다.
+
+### order (주문)
+
+| Method | Path | 설명 | 인증 |
+|---|---|---|---|
+| POST | `/api/v1/orders` | 주문 생성 (상품 ID·상품명·단가·수량, 받는 사람·주소) → `CREATED`, 총액 계산 (201) | `USER` |
+| GET | `/api/v1/orders` | 내 주문 목록 (최신순) | `USER` |
+| GET | `/api/v1/orders/{orderId}` | 내 주문 상세 | `USER` |
+| POST | `/api/v1/orders/{orderId}/cancel` | 주문 취소 (`CREATED`·`PAID`만) | `USER` |
+| GET | `/api/v1/admin/orders?status=` | 전체 주문 (상태 필터) | `ADMIN` |
+| PATCH | `/api/v1/admin/orders/{orderId}/status` | 상태 변경 | `ADMIN` |
+
+상태 전이: `CREATED → PAID → SHIPPING → DELIVERED`, 취소는 `CREATED`·`PAID`에서만 (`→ CANCELLED`). 그 외 전이는 409.
+상품명·단가는 주문 시점의 스냅샷으로 저장합니다. (지금은 클라이언트 값을 그대로 쓰며, 06장에서 상품 서비스 조회로 검증)
+
+### payment (결제)
+
+| Method | Path | 설명 | 인증 |
+|---|---|---|---|
+| POST | `/api/v1/payments` | 결제 요청 (주문 ID·금액·수단 `CARD`/`BANK_TRANSFER`/`EASY_PAY`) → 승인 201, PG 거절 402 | `USER` |
+| GET | `/api/v1/payments?orderId=` | 내 결제 목록 | `USER` |
+| GET | `/api/v1/payments/{paymentId}` | 내 결제 상세 | `USER` |
+| POST | `/api/v1/payments/{paymentId}/cancel` | 결제 취소(환불), `APPROVED`만 | `USER` |
+| GET | `/api/v1/admin/payments?status=` | 전체 결제 (상태 필터) | `ADMIN` |
+
+- 외부 PG는 `PaymentGateway` 인터페이스로 추상화하고, 학습용 `MockPaymentGateway`가 즉시 승인합니다. 1회 한도(1,000만 원)를 넘으면 거절되어 `FAILED` 이력이 남습니다.
+- 같은 주문에 승인된 결제는 하나만 허용합니다. (서비스 검사 409 + DB 부분 유니크 인덱스 `WHERE status = 'APPROVED'`로 동시 요청도 차단) 실패·취소 후에는 다시 결제할 수 있습니다.
+
+### shipping (배송)
+
+| Method | Path | 설명 | 인증 |
+|---|---|---|---|
+| GET | `/api/v1/shipments?orderId=` | 내 배송 목록 (주문별 배송 추적) | `USER` |
+| GET | `/api/v1/shipments/{shipmentId}` | 내 배송 상세 | `USER` |
+| POST | `/api/v1/admin/shipments` | 배송 생성 (주문당 하나, 중복 409) → `READY` (201) | `ADMIN` |
+| GET | `/api/v1/admin/shipments?status=` | 전체 배송 (상태 필터) | `ADMIN` |
+| POST | `/api/v1/admin/shipments/{shipmentId}/ship` | 발송 (택배사·운송장 번호) `READY → SHIPPED` | `ADMIN` |
+| POST | `/api/v1/admin/shipments/{shipmentId}/deliver` | 배송 완료 `SHIPPED → DELIVERED` | `ADMIN` |
+| POST | `/api/v1/admin/shipments/{shipmentId}/cancel` | 배송 취소 (`READY`만) | `ADMIN` |
+
+- 지금은 관리자가 배송을 생성하며, 07장에서 "결제 완료" 이벤트를 받아 자동 생성하도록 바꿀 예정입니다.
+
+### 호출 예시 (게이트웨이 8080)
+
+```bash
+G=http://localhost:8080; J='Content-Type: application/json'
+ADMIN=$(curl -s -X POST $G/api/v1/members/login -H "$J" -d '{"email":"admin@example.com","password":"admin1234"}' | jq -r .accessToken)
+curl -X POST $G/api/v1/admin/products -H "$J" -H "Authorization: Bearer $ADMIN" \
+  -d '{"name":"기계식 키보드","description":"청축","price":89000,"stockQuantity":10}'
+curl -G $G/api/v1/products --data-urlencode 'keyword=키보드'          # 토큰 없이 조회
+
+# (TOKEN: 일반 회원 토큰, 위 인증·인가 흐름 참고)
+curl -X POST $G/api/v1/orders -H "$J" -H "Authorization: Bearer $TOKEN" \
+  -d '{"items":[{"productId":1,"productName":"기계식 키보드","unitPrice":89000,"quantity":2}],"receiverName":"홍길동","receiverPhone":"010-1234-5678","address":"서울"}'
+curl -X POST $G/api/v1/payments -H "$J" -H "Authorization: Bearer $TOKEN" -d '{"orderId":1,"amount":178000,"method":"CARD"}'
+curl -X PATCH $G/api/v1/admin/orders/1/status -H "$J" -H "Authorization: Bearer $ADMIN" -d '{"status":"PAID"}'
+curl -X POST $G/api/v1/admin/shipments -H "$J" -H "Authorization: Bearer $ADMIN" \
+  -d '{"orderId":1,"memberId":2,"receiverName":"홍길동","receiverPhone":"010-1234-5678","address":"서울"}'
+curl -X POST $G/api/v1/admin/shipments/1/ship -H "$J" -H "Authorization: Bearer $ADMIN" -d '{"carrier":"CJ대한통운","trackingNumber":"123456789"}'
+curl "$G/api/v1/shipments?orderId=1" -H "Authorization: Bearer $TOKEN"   # 배송 추적
+```
+
+> 한글 쿼리 파라미터는 URL 인코딩해서 보내야 합니다. (인코딩하지 않으면 게이트웨이(Netty)가 400으로 거절)
+
+### 로컬 실행 / 테스트
+
+```bash
+docker compose up -d consul kafka config-service order-db   # 예: order
+cd order && ./gradlew bootRun     # DB 기본 주소: localhost:5435/order (config-repo/order-service.yml)
+./gradlew test                    # Testcontainers PostgreSQL, Docker 필요
+```
+
+| 서비스 | DB (호스트 포트) | 마이그레이션 | 테스트 |
+|---|---|---|---|
+| product | `product` (5434) | V1 `products` | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404) |
+| order | `order` (5435) | V1 `orders`, `order_items` | `OrderTest`(생성 검증·상태 전이), `OrderControllerTest`(생성·내 주문·취소·관리자 전이, 401/404/409) |
+| payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제) |
+| shipping | `shipping` (5437) | V1 `shipments` (주문 ID 유니크) | `ShipmentTest`(상태 전이), `ShipmentControllerTest`(생성·중복 409·발송·완료·고객 추적) |

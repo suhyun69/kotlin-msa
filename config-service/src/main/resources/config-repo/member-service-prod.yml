@@ -1,22 +1,8 @@
 # ============================================================
 # member-service + prod 프로파일 (가장 높은 우선순위)
+# (DB 접속 정보 필수, API 문서 비공개는 모든 서비스 공통이라 application-prod.yml 에 있음)
 # ============================================================
-
-spring:
-  # 운영 DB 접속 정보는 기본값 없이 환경변수 필수 (없으면 기동 실패)
-  datasource:
-    url: ${DB_URL}
-    username: ${DB_USERNAME}
-    password: ${DB_PASSWORD}
-  jpa:
-    hibernate:
-      ddl-auto: validate # 운영에서는 스키마 자동 변경 금지 (Flyway 만 사용)
 
 # 운영 토큰은 수명을 짧게
 jwt:
   expiration: ${JWT_EXPIRATION:PT30M}
-
-# API 문서(/v3/api-docs) 비공개
-springdoc:
-  api-docs:
-    enabled: false

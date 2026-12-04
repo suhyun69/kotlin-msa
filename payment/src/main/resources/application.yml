@@ -1,0 +1,18 @@
+# 나머지 설정(DB, JPA, Consul 등)은 모두 config-service 가 제공한다.
+#   공통:  config-service/src/main/resources/config-repo/application.yml
+#   전용:  config-service/src/main/resources/config-repo/payment-service.yml
+# 여기에는 "설정을 어디서, 어떤 이름으로 받아올지"만 남긴다. (책의 bootstrap.yml 역할)
+spring:
+  application:
+    name: payment-service # Config Server 에 요청할 설정 파일 이름 + Consul 등록 이름
+  profiles:
+    # 프로파일을 지정하지 않으면 dev 로 실행 → Config Server 에서 {서비스명}-dev.yml, application-dev.yml 도 함께 받는다
+    # 운영: SPRING_PROFILES_ACTIVE=prod (환경변수) 또는 -Dspring.profiles.active=prod 로 덮어쓴다
+    default: dev
+  config:
+    # 기동 시 Config Server 에서 설정을 가져온다.
+    # optional: 은 테스트에서 Config Client 를 끌 수 있게 하기 위함 (실제 실행은 아래 fail-fast 로 엄격하게)
+    import: optional:configserver:${CONFIG_SERVER_URI:http://localhost:8888}
+  cloud:
+    config:
+      fail-fast: true # Config Server 에 연결하지 못하면 기동 실패 (설정 없이 잘못 뜨는 것 방지)

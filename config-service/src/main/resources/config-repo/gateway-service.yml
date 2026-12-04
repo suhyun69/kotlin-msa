@@ -20,9 +20,33 @@ spring:
             connect-timeout: 1000 # 다운스트림 서비스와 연결을 맺는 최대 시간 (ms)
             response-timeout: 5s # 응답을 기다리는 최대 시간 (member 는 빠르므로 5초면 충분)
           # --- 모든 라우트에 기본으로 적용될 필터 ---
+          # (서비스가 늘어나 라우트마다 반복되던 공통 필터를 여기로 모았다)
           default-filters:
             # 커스텀 필터 팩토리 이름 (클래스명)
             - AuthenticationFilter
+            # 정식 표기: name + args
+            - name: AddRequestHeader
+              args:
+                name: X-Request-Source # 게이트웨이를 통과했다는 증표
+                value: gateway-service
+            # 축약 표기: "필터이름=인자1, 인자2"
+            - AddResponseHeader=X-Response-Source, gateway-service
+            # 일시적 장애(배포 중, 네트워크 순단) 극복용 재시도
+            - name: Retry
+              args:
+                retries: 3 # 최대 3번 재시도 (최초 요청 포함 총 4번)
+                statuses: # 재시도할 응답 상태
+                  - BAD_GATEWAY # 502
+                  - SERVICE_UNAVAILABLE # 503
+                  - GATEWAY_TIMEOUT # 504
+                series: [] # 기본값(5xx 전체) 해제: 500 같은 서버 버그는 재시도해도 같으므로 제외
+                methods: # 멱등성이 보장되는 메서드만! (POST 재시도 = 중복 가입/주문/결제 위험)
+                  - GET
+                backoff: # 지수 백오프: 100ms -> 200ms -> 400ms (최대 500ms)
+                  firstBackoff: 100ms
+                  maxBackoff: 500ms
+                  factor: 2
+                  basedOnPreviousValue: true
           routes:
             # --- 회원 서비스 라우트 ---
             - id: member-service-route
@@ -31,32 +55,26 @@ spring:
               uri: lb://member-service
               predicates:
                 - Path=/api/v1/members/**, /api/v1/admin/members/**
-              # 라우트 전용 필터 (게이트웨이 필터)
-              filters:
-                # 정식 표기: name + args
-                - name: AddRequestHeader
-                  args:
-                    name: X-Request-Source # 게이트웨이를 통과했다는 증표
-                    value: gateway-service
-                # 축약 표기: "필터이름=인자1, 인자2"
-                - AddResponseHeader=X-Response-Source, gateway-service
-                # 일시적 장애(배포 중, 네트워크 순단) 극복용 재시도
-                - name: Retry
-                  args:
-                    retries: 3 # 최대 3번 재시도 (최초 요청 포함 총 4번)
-                    statuses: # 재시도할 응답 상태
-                      - BAD_GATEWAY # 502
-                      - SERVICE_UNAVAILABLE # 503
-                      - GATEWAY_TIMEOUT # 504
-                    series: [] # 기본값(5xx 전체) 해제: 500 같은 서버 버그는 재시도해도 같으므로 제외
-                    methods: # 멱등성이 보장되는 메서드만! (POST 재시도 = 중복 가입/주문 위험)
-                      - GET
-                    backoff: # 지수 백오프: 100ms -> 200ms -> 400ms (최대 500ms)
-                      firstBackoff: 100ms
-                      maxBackoff: 500ms
-                      factor: 2
-                      basedOnPreviousValue: true
-            # (product/order 라우트는 해당 서비스를 만들 때 추가)
+            # --- 상품 서비스 라우트 ---
+            - id: product-service-route
+              uri: lb://product-service
+              predicates:
+                - Path=/api/v1/products/**, /api/v1/admin/products/**
+            # --- 주문 서비스 라우트 ---
+            - id: order-service-route
+              uri: lb://order-service
+              predicates:
+                - Path=/api/v1/orders/**, /api/v1/admin/orders/**
+            # --- 결제 서비스 라우트 ---
+            - id: payment-service-route
+              uri: lb://payment-service
+              predicates:
+                - Path=/api/v1/payments/**, /api/v1/admin/payments/**
+            # --- 배송 서비스 라우트 ---
+            - id: shipping-service-route
+              uri: lb://shipping-service
+              predicates:
+                - Path=/api/v1/shipments/**, /api/v1/admin/shipments/**
 
             # --- API 문서 라우트: /{서비스}/v3/api-docs → 서비스의 /v3/api-docs ---
             # (게이트웨이 자신의 /v3/api-docs 와 겹치지 않도록 서비스명 prefix 사용)
@@ -71,6 +89,42 @@ spring:
               metadata:
                 response-timeout: 10000 # ms
                 connect-timeout: 2000 # ms
+            - id: product-api-docs-route
+              uri: lb://product-service
+              predicates:
+                - Path=/product/v3/api-docs
+              filters:
+                - RewritePath=/product/v3/api-docs, /v3/api-docs
+              metadata:
+                response-timeout: 10000
+                connect-timeout: 2000
+            - id: order-api-docs-route
+              uri: lb://order-service
+              predicates:
+                - Path=/order/v3/api-docs
+              filters:
+                - RewritePath=/order/v3/api-docs, /v3/api-docs
+              metadata:
+                response-timeout: 10000
+                connect-timeout: 2000
+            - id: payment-api-docs-route
+              uri: lb://payment-service
+              predicates:
+                - Path=/payment/v3/api-docs
+              filters:
+                - RewritePath=/payment/v3/api-docs, /v3/api-docs
+              metadata:
+                response-timeout: 10000
+                connect-timeout: 2000
+            - id: shipping-api-docs-route
+              uri: lb://shipping-service
+              predicates:
+                - Path=/shipping/v3/api-docs
+              filters:
+                - RewritePath=/shipping/v3/api-docs, /v3/api-docs
+              metadata:
+                response-timeout: 10000
+                connect-timeout: 2000
 
 # 인증/인가 설정 (AuthenticationFilter)
 security:
@@ -78,12 +132,17 @@ security:
   public-paths:
     - /api/v1/members/join
     - /api/v1/members/login
+    - /api/v1/products/** # 상품 목록·상세는 비회원도 조회 (관리자용은 /api/v1/admin/products)
     - /*/v3/api-docs # 각 서비스 OpenAPI 문서 (Swagger UI)
   # 경로별 필요 역할 (위에서부터 처음 일치하는 규칙 적용, 명시되지 않은 경로는 인증만 되면 통과)
   required-roles:
     - path: /api/v1/admin/**
       role: ADMIN
     - path: /api/v1/orders/**
+      role: USER
+    - path: /api/v1/payments/**
+      role: USER
+    - path: /api/v1/shipments/**
       role: USER
 
 # Swagger UI: http://localhost:8080/swagger-ui.html
@@ -92,4 +151,12 @@ springdoc:
     urls:
       - name: member
         url: /member/v3/api-docs
+      - name: product
+        url: /product/v3/api-docs
+      - name: order
+        url: /order/v3/api-docs
+      - name: payment
+        url: /payment/v3/api-docs
+      - name: shipping
+        url: /shipping/v3/api-docs
     urls-primary-name: member

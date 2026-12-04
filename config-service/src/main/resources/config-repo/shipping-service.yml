@@ -1,0 +1,13 @@
+# ============================================================
+# shipping-service 전용 설정 (JPA·Flyway 공통 설정은 application.yml)
+# ============================================================
+
+server:
+  port: 8080
+
+spring:
+  datasource:
+    # 로컬 실행 기본값: docker compose 의 shipping-db (호스트 포트 5437)
+    url: ${DB_URL:jdbc:postgresql://localhost:5437/shipping}
+    username: ${DB_USERNAME:shipping}
+    password: ${DB_PASSWORD:shipping}
