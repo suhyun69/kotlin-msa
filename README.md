@@ -8,19 +8,23 @@
 
 | 서비스 | 경로 | 설명 | 상태 |
 |---|---|---|---|
-| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 02절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리) |
-| member | [`member/`](member) | 회원 API | 05장 02절 (역할, 관리자 API, Consul 등록) |
+| gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 03절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정) |
+| member | [`member/`](member) | 회원 API | 05장 03절 (역할, 관리자 API, Consul 등록, 중앙 설정) |
+| config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) | 05장 03절 |
 | consul | `docker-compose.yml` | 서비스 디스커버리 (HashiCorp Consul) | 05장 02절 |
 
 ```
-                         ┌──────────── consul :8500 ◀──────────────┐
-                         │ ② lb://member-service 조회     ① 기동 시 등록 + 헬스 체크
-                         ▼                                         │
+                    config-service :8888 ── ⓪ 기동 시 설정 제공 ──┬───────────────────┐
+                                                                 ▼                   ▼
+                         ┌──────────── consul :8500 ◀──────────────┐                 │
+                         │ ② lb://member-service 조회     ① 기동 시 등록 + 헬스 체크  │
+                         ▼                                         │                 │
 클라이언트 ──▶ gateway :8080 ──(/api/v1/members/**, /api/v1/admin/members/**)──▶ member :8081 ──▶ member-db :5433
 ```
 
 클라이언트는 게이트웨이(8080)만 호출하며, 내부 서비스 주소를 알 필요가 없습니다.
 게이트웨이도 member 주소를 고정해 두지 않고, Consul에서 서비스 이름(`member-service`)으로 조회합니다.
+member·gateway의 설정(DB, JWT, 라우팅 등)은 각 서비스가 아닌 config-service에서 한곳에 관리합니다.
 
 ## 인증·인가 흐름 (JWT + RBAC)
 
@@ -34,8 +38,8 @@
 ```
 
 - 인증(누구인가?)과 역할 단위의 포괄적 인가(무엇을 할 수 있는가?)는 게이트웨이에서 중앙 처리하는 **횡단 관심사**입니다. 내부 서비스는 `X-Member-Id` 헤더만 신뢰하고, "이 주문이 이 회원의 것인가" 같은 세분화된 권한만 직접 검사합니다.
-- 토큰은 HMAC-SHA(대칭키)로 서명하며, member(발급)와 gateway(검증)가 같은 `JWT_SECRET`을 사용합니다.
-- 공개 경로와 경로별 필요 역할은 게이트웨이 `application.yml`의 `security.*`에서 설정합니다.
+- 토큰은 HMAC-SHA(대칭키)로 서명하며, member(발급)와 gateway(검증)가 같은 비밀 키를 사용합니다. 비밀 키(`jwt.secret`)는 config-service의 공통 설정(`config-repo/application.yml`)에 한 번만 정의합니다.
+- 공개 경로와 경로별 필요 역할은 [`config-service/src/main/resources/config-repo/gateway-service.yml`](config-service/src/main/resources/config-repo/gateway-service.yml)의 `security.*`에서 설정합니다.
 
 | 설정 | 경로 | 조건 |
 |---|---|---|
@@ -71,7 +75,7 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 
 - Kotlin 2.4.21, Java 25
 - Spring Boot 4.2.0 (Spring MVC, Spring Data JPA, Actuator)
-- Spring Cloud 2026.0.0 (Spring Cloud Gateway — WebFlux/Netty, Spring Cloud Consul Discovery, LoadBalancer)
+- Spring Cloud 2026.0.0 (Spring Cloud Gateway — WebFlux/Netty, Spring Cloud Consul Discovery, LoadBalancer, Spring Cloud Config)
 - HashiCorp Consul 2.1 (서비스 디스커버리)
 - PostgreSQL 17, Flyway
 - Gradle 9.9 (Kotlin DSL)
@@ -84,8 +88,11 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 
 ```
 kotlin-msa/
-├── docker-compose.yml   # consul + member-db(PostgreSQL) + member + gateway
+├── docker-compose.yml   # consul + config-service + member-db(PostgreSQL) + member + gateway
 ├── Makefile             # make up / down / clean ...
+├── config-service/      # 중앙 설정 서버 (독립 Gradle 프로젝트)
+│   ├── Dockerfile
+│   └── src/main/resources/config-repo/   # 각 서비스 설정 파일 (책의 config Git 저장소 역할)
 ├── gateway/             # API 게이트웨이 (독립 Gradle 프로젝트)
 │   ├── Dockerfile
 │   └── src/
@@ -111,6 +118,7 @@ kotlin-msa/
 | [04.05](https://wikidocs.net/298435) | 게이트웨이 안정성: 타임아웃, 재시도(Retry) | gateway |
 | 05.01 | Netflix Eureka 서비스 등록·조회 | 건너뜀 (05.02의 Consul로 바로 구성) |
 | [05.02](https://wikidocs.net/298438) | HashiCorp Consul 서비스 디스커버리 | gateway, member, consul |
+| [05.03](https://wikidocs.net/298436) | Spring Cloud Config Server 중앙 설정 관리 | config-service, gateway, member |
 
 ## 빠른 시작
 
@@ -123,14 +131,15 @@ make up
 한 번에 다음을 수행합니다.
 
 1. Consul, PostgreSQL 컨테이너 구동 (헬스 체크 통과까지 대기)
-2. member 이미지 빌드 및 기동 → 기동 시 Flyway가 스키마 초기화, Consul에 `member-service`로 등록
-3. gateway 이미지 빌드 및 기동 → Consul에 `gateway-service`로 등록
-4. member, gateway의 `/actuator/health`가 `UP`이 될 때까지 대기
-5. Consul의 member 헬스 체크가 `passing`이 될 때까지 대기 (게이트웨이는 passing 인스턴스로만 라우팅)
+2. config-service 이미지 빌드 및 기동 → Consul에 `config-service`로 등록
+3. member 이미지 빌드 및 기동 → config-service에서 설정을 받아오고, Flyway가 스키마 초기화, Consul에 `member-service`로 등록
+4. gateway 이미지 빌드 및 기동 → config-service에서 설정을 받아오고, Consul에 `gateway-service`로 등록
+5. config-service, member, gateway의 `/actuator/health`가 `UP`이 될 때까지 대기
+6. Consul의 member 헬스 체크가 `passing`이 될 때까지 대기 (게이트웨이는 passing 인스턴스로만 라우팅)
 
 | 명령 | 설명 |
 |---|---|
-| `make up` | Consul + DB + 스키마 초기화 + member + gateway 기동 |
+| `make up` | Consul + config-service + DB + 스키마 초기화 + member + gateway 기동 |
 | `make down` | 중지 (DB 데이터 유지) |
 | `make clean` | 중지 + DB 볼륨 삭제 |
 | `make logs` | 전체 로그 보기 (`make logs s=gateway`처럼 서비스 지정 가능) |
@@ -145,6 +154,7 @@ make up
 | member | `8081` | `MEMBER_PORT` |
 | member-db | `5433` | `MEMBER_DB_PORT` |
 | consul (UI·API) | `8500` | `CONSUL_PORT` |
+| config-service | `8888` | `CONFIG_PORT` |
 
 ```bash
 GATEWAY_PORT=9000 make up
@@ -174,7 +184,7 @@ GATEWAY_PORT=9000 make up
 | `X-Member-Id` 위장 | 처리 없음 | 클라이언트가 보낸 헤더를 항상 제거 후 토큰 값으로 설정 | 공개 경로 등에서 헤더 위장 방지 |
 | API 문서 경로 | - | 공개 경로에 포함 | Swagger UI가 토큰 없이 문서를 불러오도록 |
 | 401 응답 | 상태 코드만 | JSON 본문 + 경고 로그 | 원인 추적 |
-| JWT secret | yml에 하드코딩 | `JWT_SECRET` 환경변수 (기본값은 로컬 개발용) | 운영 비밀 키 분리 |
+| JWT secret | yml에 하드코딩 | config-service 공통 설정에 한 번 정의, `JWT_SECRET` 환경변수로 덮어쓰기 가능 (기본값은 로컬 개발용) | 운영 비밀 키 분리, 중복 제거 |
 | 회원 역할 | 가상 코드 (`member.roles`) | `Role` enum + `member_roles` 테이블(V3), 가입 시 `USER`, 관리자는 환경변수로 생성 | 역할 저장·관리자 계정 확보 |
 | 관리자 API | 예시 경로만 언급 | `GET /api/v1/admin/members` 구현 + 게이트웨이 라우트 추가 | 403/200 흐름을 실제로 검증 |
 | 경로 매칭 | `AntPathMatcher` | `PathPattern` (공개 경로와 동일) | WebFlux 권장 방식, 일관성 |
@@ -191,6 +201,12 @@ GATEWAY_PORT=9000 make up
 | 등록 주소 | 기본(호스트명) | `prefer-ip-address: true` | 컨테이너 호스트명은 다른 컨테이너에서 찾을 수 없음 |
 | 죽은 인스턴스 정리 | - | `health-check-critical-timeout: 1m` | 강제 종료된 인스턴스가 Consul에 계속 남는 것 방지 |
 | 테스트 | - | 테스트에서 Consul 끄기(`src/test/resources/config/application.yml`), 게이트웨이는 `SimpleDiscoveryClient`로 MockWebServer 등록 | Consul 없이 `lb://` 라우팅 검증 |
+| 설정 저장소 | 별도 Git 저장소 (`spring.cloud.config.server.git`) | config-service 안의 `config-repo/` 폴더 (`native` 프로필) | 별도 저장소 없이 한 저장소에서 관리 |
+| 설정 파일 반영 | Git에 커밋·푸시 | compose에서 `config-repo/`를 볼륨으로 마운트 → 파일 수정 후 서비스 재시작만 하면 반영 (config-service 재빌드 불필요) | 로컬 개발 편의 |
+| 클라이언트 설정 | `bootstrap.yml` | `spring.config.import: optional:configserver:` + `fail-fast: true` | bootstrap 컨텍스트는 최신 Spring Cloud에서 기본 비활성. `optional:`은 테스트에서 Config Client를 끄기 위함 |
+| 공통 설정 | Eureka 주소 | Consul 설정, `jwt.secret`, actuator 노출 | 이 프로젝트의 실제 공통 설정 |
+| Config Server 등록 | Eureka | Consul | 05.02에서 Consul 사용 |
+| 클라이언트 테스트 | - | Config Client를 끄고 `config-repo` 파일을 `spring.config.import: file:../config-service/...`로 직접 읽음 | Config Server 없이 실제 중앙 설정으로 테스트 |
 
 ## API 문서 (Swagger UI)
 
@@ -201,6 +217,41 @@ GATEWAY_PORT=9000 make up
 - 게이트웨이는 `/{서비스}/v3/api-docs` 경로를 각 서비스의 `/v3/api-docs`로 라우팅합니다. (예: `/member/v3/api-docs`)
 - 서비스 스펙의 서버 주소를 상대 경로(`/`)로 두어, "Try it out" 요청도 게이트웨이를 거쳐 전달됩니다.
 - 새 서비스를 추가할 때: 서비스에 springdoc 의존성 추가 → 게이트웨이에 문서 라우트 + `springdoc.swagger-ui.urls` 항목 추가
+
+## config-service (중앙 설정)
+
+Spring Cloud Config Server로 각 서비스의 설정을 HTTP로 제공합니다. 책은 별도 Git 저장소를 쓰지만, 이 프로젝트는 `native` 프로필로 config-service 안의 폴더를 설정 저장소로 씁니다.
+
+```
+config-service/src/main/resources/config-repo/
+├── application.yml       # 모든 서비스 공통: Consul 설정, jwt.secret, actuator 노출
+├── member-service.yml    # member 전용: 포트, DB, JPA, Flyway, JWT 만료, 관리자 계정
+└── gateway-service.yml   # gateway 전용: 포트, 라우팅·필터·타임아웃·재시도, security, Swagger UI
+```
+
+- 클라이언트(member, gateway)의 `application.yml`에는 `spring.application.name`과 Config Server 주소(`spring.config.import`)만 남아 있습니다.
+- 클라이언트는 기동 시 `GET /{spring.application.name}/default`로 설정을 받습니다. 우선순위는 `{서비스명}.yml` > `application.yml`(공통)입니다.
+- `${DB_URL:...}` 같은 플레이스홀더는 Config Server가 해석하지 않고 그대로 내려주며, 각 클라이언트가 자신의 환경변수로 해석합니다. 그래서 compose의 서비스별 환경변수(`DB_URL`, `CONSUL_HOST` 등)는 그대로 동작합니다.
+- 클라이언트는 `fail-fast: true`라서 Config Server에 연결하지 못하면 기동에 실패합니다. (compose에서는 config-service 헬스 체크 통과 후 기동)
+- 설정 위치: 기본은 jar 안의 `classpath:/config-repo/`, compose에서는 같은 폴더를 볼륨으로 마운트해 `file:/config-repo/`를 사용합니다. 파일을 고친 뒤 해당 서비스를 재시작하면 반영됩니다. (실행 중 반영은 05.04 동적 리프레시)
+
+```bash
+curl -s localhost:8888/member-service/default    # member가 받는 설정 (전용 + 공통)
+curl -s localhost:8888/gateway-service/default   # gateway가 받는 설정
+docker compose restart member                    # config-repo 수정 후 반영
+```
+
+> 주의: Config Server는 인증 없이 `jwt.secret` 같은 민감한 값을 그대로 응답합니다. 로컬 개발용이며, 운영에서는 Config Server를 외부에 노출하지 않고 인증·암호화(`{cipher}`)나 Vault 등을 함께 사용해야 합니다.
+
+### 로컬 실행 / 테스트
+
+```bash
+cd config-service
+./gradlew bootRun   # Consul 이 떠 있어야 함 (docker compose up -d consul)
+./gradlew test      # Consul 없이, 설정 파일 제공 여부 검증
+```
+
+- `ConfigServerTest`: 서비스별로 전용 + 공통 설정을 우선순위대로 돌려주는지, 플레이스홀더를 그대로 두는지, 전용 파일이 없는 서비스는 공통 설정만 받는지
 
 ## gateway 서비스
 
@@ -216,12 +267,12 @@ gateway/src/main/kotlin/com/example/gateway
 │   └── SecurityProperties.kt                # security.public-paths / required-roles
 └── util/
     └── JwtUtil.kt                           # JWT 서명·만료 검증, roles 추출
-gateway/src/main/resources/application.yml   # 라우팅 규칙 + 필터 + jwt.secret + security
+gateway/src/main/resources/application.yml   # 서비스 이름 + Config Server 주소만 (나머지는 config-service)
 ```
 
 라우트는 **Predicate(IF: 어떤 요청을)** + **Filter(THEN: 어떤 사전/사후 작업을)** 로 구성됩니다.
 
-### 라우팅 규칙 (`gateway/src/main/resources/application.yml`)
+### 라우팅 규칙 (`config-service/src/main/resources/config-repo/gateway-service.yml`)
 
 | 라우트 ID | 경로 | 대상 |
 |---|---|---|
@@ -285,7 +336,7 @@ make logs s=gateway                              # [Global Filter] 로그 확인
 
 ```bash
 cd gateway
-docker compose up -d consul        # 서비스 디스커버리
+docker compose up -d consul config-service   # 서비스 디스커버리 + 중앙 설정
 ./gradlew bootRun   # member가 Consul에 등록되어 있어야 함
 ./gradlew test      # Consul 없이, MockWebServer로 member를 대체해 라우팅 검증
 ```
@@ -295,7 +346,7 @@ docker compose up -d consul        # 서비스 디스커버리
   - `AuthenticationFilterTest`: 유효/누락/형식 오류/위변조/만료 토큰별 통과·401, 역할별 통과·403, `X-Member-Id` 전달·위장 차단, 공개 경로 통과
   - `GatewayResilienceTest`: 503 후 성공 시 재시도로 200, 계속 실패 시 총 4번 시도, 502/504 재시도, 500·POST는 재시도 안 함, 응답 지연 시 504, GET 타임아웃 재시도 (응답 타임아웃을 300ms로 낮춰 실행)
   - 테스트용 토큰은 `TestTokens`로 생성합니다.
-  - 테스트에서는 Consul을 끄고(`src/test/resources/config/application.yml`), `spring.cloud.discovery.client.simple.instances.member-service[0].uri`로 MockWebServer 주소를 등록해 `lb://member-service` 라우팅을 그대로 검증합니다.
+  - 테스트에서는 Config Client와 Consul을 끄고(`src/test/resources/config/application.yml`), config-service의 `config-repo` 파일을 직접 읽어 실제 중앙 설정으로 테스트합니다. 또 `spring.cloud.discovery.client.simple.instances.member-service[0].uri`로 MockWebServer 주소를 등록해 `lb://member-service` 라우팅을 그대로 검증합니다.
 - MockWebServer 3는 OkHttp 5가 필요해, `build.gradle.kts`에서 Boot가 관리하는 OkHttp 버전(4.x)을 덮어씁니다.
 
 ## member 서비스
@@ -318,12 +369,12 @@ member/src/main/resources/db/migration   # Flyway 마이그레이션 SQL
 DB만 컨테이너로 띄우고 애플리케이션은 로컬에서 실행할 수 있습니다.
 
 ```bash
-docker compose up -d consul member-db
+docker compose up -d consul config-service member-db
 cd member
 DB_URL=jdbc:postgresql://localhost:5433/member ./gradlew bootRun
 ```
 
-DB 접속 정보는 환경변수 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`로, JWT는 `JWT_SECRET`, `JWT_EXPIRATION`(기본 `PT1H`)으로, 관리자 계정은 `ADMIN_EMAIL`, `ADMIN_PASSWORD`(비어 있으면 생성 안 함)로, Consul 주소는 `CONSUL_HOST`(기본 `localhost`), `CONSUL_PORT`(기본 `8500`)로 설정합니다. 기동 시 Consul에 등록하므로 Consul이 떠 있어야 하며, 테스트에서는 Consul을 끕니다. 스키마는 Flyway가 관리하며, Hibernate는 `validate`만 수행합니다.
+설정은 config-service의 `config-repo/member-service.yml`(+ 공통 `application.yml`)에서 받아옵니다. Config Server 주소는 `CONFIG_SERVER_URI`(기본 `http://localhost:8888`)이며, 설정 안의 플레이스홀더는 환경변수로 바꿀 수 있습니다: DB `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` / JWT `JWT_SECRET`, `JWT_EXPIRATION`(기본 `PT1H`) / 관리자 `ADMIN_EMAIL`, `ADMIN_PASSWORD`(비어 있으면 생성 안 함) / Consul `CONSUL_HOST`(기본 `localhost`), `CONSUL_PORT`(기본 `8500`). 기동 시 config-service와 Consul이 떠 있어야 하며, 테스트에서는 둘 다 끄고 `config-repo` 파일을 직접 읽습니다. 스키마는 Flyway가 관리하며, Hibernate는 `validate`만 수행합니다.
 
 ### DB 마이그레이션 (Flyway)
 

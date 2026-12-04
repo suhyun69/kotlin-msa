@@ -1,0 +1,32 @@
+server:
+  port: 8888 # Config Server 의 기본 포트
+
+spring:
+  application:
+    name: config-service
+  profiles:
+    # native: Git 저장소 대신 파일 시스템/클래스패스의 설정 파일을 그대로 제공
+    active: native
+  cloud:
+    config:
+      server:
+        native:
+          # 설정 저장소 위치 (책의 config Git 저장소 역할)
+          # 기본: 이 프로젝트 안의 src/main/resources/config-repo (jar 에 포함)
+          # docker compose: 같은 폴더를 볼륨으로 마운트해 file:/config-repo/ 로 제공 → 재빌드 없이 수정 반영
+          search-locations: ${CONFIG_REPO_LOCATION:classpath:/config-repo/}
+    consul:
+      host: ${CONSUL_HOST:localhost}
+      port: ${CONSUL_PORT:8500}
+      discovery:
+        health-check-path: /actuator/health
+        health-check-interval: 10s
+        instance-id: ${spring.application.name}:${random.value}
+        prefer-ip-address: true
+        health-check-critical-timeout: 1m
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info

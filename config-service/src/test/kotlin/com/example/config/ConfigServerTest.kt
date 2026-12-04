@@ -1,0 +1,62 @@
+package com.example.config
+
+import io.kotest.core.spec.style.DescribeSpec
+import org.hamcrest.Matchers.hasItem
+import org.hamcrest.Matchers.hasSize
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
+import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.get
+
+/**
+ * Config Server 테스트: /{application}/{profile} 요청에
+ * 서비스 전용 설정({서비스명}.yml)과 공통 설정(application.yml)을 함께 돌려주는지 검증한다.
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+class ConfigServerTest(
+    private val mockMvc: MockMvc,
+) : DescribeSpec({
+
+    describe("GET /{application}/default") {
+        it("member-service 는 전용 설정 + 공통 설정을 받는다 (전용 설정이 먼저 = 우선순위 높음)") {
+            mockMvc.get("/member-service/default").andExpect {
+                status { isOk() }
+                jsonPath("$.name") { value("member-service") }
+                jsonPath("$.propertySources", hasSize<Any>(2))
+                jsonPath("$.propertySources[0].name") { value("classpath:/config-repo/member-service.yml") }
+                jsonPath("$.propertySources[0].source['server.port']") { value(8080) }
+                jsonPath("$.propertySources[0].source['spring.jpa.hibernate.ddl-auto']") { value("validate") }
+                jsonPath("$.propertySources[1].name") { value("classpath:/config-repo/application.yml") }
+                jsonPath("$.propertySources[1].source['jwt.secret']") { exists() }
+            }
+        }
+
+        it("gateway-service 는 라우팅·보안 설정을 받는다") {
+            mockMvc.get("/gateway-service/default").andExpect {
+                status { isOk() }
+                jsonPath("$.propertySources[0].source['spring.cloud.gateway.server.webflux.routes[0].id']") {
+                    value("member-service-route")
+                }
+                jsonPath("$.propertySources[0].source['spring.cloud.consul.discovery.query-passing']") { value(true) }
+                jsonPath("$.propertySources[0].source['security.public-paths[1]']") { value("/api/v1/members/login") }
+            }
+        }
+
+        it("플레이스홀더는 해석하지 않고 그대로 내려준다 (클라이언트가 자신의 환경변수로 해석)") {
+            mockMvc.get("/member-service/default").andExpect {
+                jsonPath("$.propertySources[0].source['spring.datasource.url']") {
+                    value("\${DB_URL:jdbc:postgresql://localhost:5432/member}")
+                }
+            }
+        }
+
+        it("전용 설정 파일이 없는 서비스는 공통 설정만 받는다") {
+            mockMvc.get("/unknown-service/default").andExpect {
+                status { isOk() }
+                jsonPath("$.propertySources[*].name", hasItem("classpath:/config-repo/application.yml"))
+                jsonPath("$.propertySources", hasSize<Any>(1))
+            }
+        }
+    }
+})

@@ -37,6 +37,8 @@ dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-actuator")
 	// 서비스 디스커버리: 기동 시 Consul 에 자신을 등록
 	implementation("org.springframework.cloud:spring-cloud-starter-consul-discovery")
+	// Config Client: 기동 시 config-service 에서 설정을 받아온다
+	implementation("org.springframework.cloud:spring-cloud-starter-config")
 	// 코틀린 data class (역)직렬화용 Jackson 모듈 (Boot 4 = Jackson 3)
 	implementation("tools.jackson.module:jackson-module-kotlin")
 	implementation("org.jetbrains.kotlin:kotlin-reflect")

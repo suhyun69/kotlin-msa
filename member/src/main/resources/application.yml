@@ -1,48 +1,14 @@
+# 나머지 설정(DB, JPA, JWT, Consul 등)은 모두 config-service 가 제공한다.
+#   공통:  config-service/src/main/resources/config-repo/application.yml
+#   전용:  config-service/src/main/resources/config-repo/member-service.yml
+# 여기에는 "설정을 어디서, 어떤 이름으로 받아올지"만 남긴다. (책의 bootstrap.yml 역할)
 spring:
   application:
-    name: member-service # Consul 등록 이름 = 게이트웨이의 lb://member-service
+    name: member-service # Config Server 에 요청할 설정 파일 이름 + Consul 등록 이름
+  config:
+    # 기동 시 Config Server 에서 설정을 가져온다.
+    # optional: 은 테스트에서 Config Client 를 끌 수 있게 하기 위함 (실제 실행은 아래 fail-fast 로 엄격하게)
+    import: optional:configserver:${CONFIG_SERVER_URI:http://localhost:8888}
   cloud:
-    consul:
-      host: ${CONSUL_HOST:localhost}
-      port: ${CONSUL_PORT:8500}
-      discovery:
-        # Consul 이 이 경로를 주기적으로 호출해 건강 상태를 능동적으로 체크 (DB 끊김 등도 감지)
-        health-check-path: /actuator/health
-        health-check-interval: 10s
-        # 같은 호스트에서 여러 인스턴스를 띄울 수 있도록 고유 ID
-        instance-id: ${spring.application.name}:${random.value}
-        # 컨테이너 호스트명 대신 IP 로 등록 (다른 컨테이너에서 바로 접근 가능)
-        prefer-ip-address: true
-        # 비정상(critical) 상태로 1분 이상 지속되면 등록 해제 (강제 종료된 인스턴스 정리)
-        health-check-critical-timeout: 1m
-  datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/member}
-    username: ${DB_USERNAME:member}
-    password: ${DB_PASSWORD:member}
-  jpa:
-    open-in-view: false
-    hibernate:
-      ddl-auto: validate # 스키마는 Flyway가 관리, Hibernate는 검증만
-  flyway:
-    enabled: true
-    locations: classpath:db/migration
-
-server:
-  port: 8080
-
-# JWT 발급 설정. secret 은 게이트웨이와 반드시 같아야 한다.
-# 기본값은 로컬 개발용. 운영에서는 JWT_SECRET 환경변수로 주입 (05장 Config Server 에서 중앙 관리 예정)
-jwt:
-  secret: ${JWT_SECRET:local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits}
-  expiration: ${JWT_EXPIRATION:PT1H}
-
-# 기동 시 생성할 관리자(ADMIN) 계정. 비어 있으면 생성하지 않는다. (docker compose 에서 로컬 개발용 값 주입)
-admin:
-  email: ${ADMIN_EMAIL:}
-  password: ${ADMIN_PASSWORD:}
-
-management:
-  endpoints:
-    web:
-      exposure:
-        include: health, info
+    config:
+      fail-fast: true # Config Server 에 연결하지 못하면 기동 실패 (설정 없이 잘못 뜨는 것 방지)

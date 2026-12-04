@@ -3,7 +3,8 @@
 GATEWAY_PORT ?= 8080
 MEMBER_PORT ?= 8081
 CONSUL_PORT ?= 8500
-export GATEWAY_PORT MEMBER_PORT CONSUL_PORT
+CONFIG_PORT ?= 8888
+export GATEWAY_PORT MEMBER_PORT CONSUL_PORT CONFIG_PORT
 
 # 헬스 체크 대기: $(call wait_up,이름,URL)
 define wait_up
@@ -26,13 +27,15 @@ define wait_passing
 	echo " → 시간 초과. http://localhost:$(CONSUL_PORT) 에서 확인하세요."; exit 1
 endef
 
-## Consul·DB 구동 → Flyway 스키마 초기화 → member → gateway 기동(Consul 등록), 헬스 체크 통과까지 대기
+## Consul·DB → config-service → member(Flyway 스키마 초기화) → gateway 기동(설정 수신, Consul 등록), 헬스 체크 통과까지 대기
 up:
 	docker compose up -d --build
+	$(call wait_up,config-service,http://localhost:$(CONFIG_PORT)/actuator/health)
 	$(call wait_up,member,http://localhost:$(MEMBER_PORT)/actuator/health)
 	$(call wait_up,gateway,http://localhost:$(GATEWAY_PORT)/actuator/health)
 	$(call wait_passing,member-service)
 	@echo "Consul UI: http://localhost:$(CONSUL_PORT)"
+	@echo "Config Server: http://localhost:$(CONFIG_PORT)/member-service/default"
 
 ## 컨테이너 중지 (DB 데이터 유지)
 down:

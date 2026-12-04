@@ -1,0 +1,28 @@
+# ============================================================
+# member-service 전용 설정
+# ============================================================
+
+server:
+  port: 8080
+
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/member}
+    username: ${DB_USERNAME:member}
+    password: ${DB_PASSWORD:member}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate # 스키마는 Flyway가 관리, Hibernate는 검증만
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+# JWT 발급 설정 (secret 은 공통 설정 application.yml 에 있음)
+jwt:
+  expiration: ${JWT_EXPIRATION:PT1H}
+
+# 기동 시 생성할 관리자(ADMIN) 계정. 비어 있으면 생성하지 않는다. (docker compose 에서 로컬 개발용 값 주입)
+admin:
+  email: ${ADMIN_EMAIL:}
+  password: ${ADMIN_PASSWORD:}

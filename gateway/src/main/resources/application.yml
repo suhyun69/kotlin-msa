@@ -1,113 +1,14 @@
-server:
-  port: 8080 # 게이트웨이는 MSA의 대표 포트 8080 사용
-
+# 나머지 설정(라우팅, 필터, 타임아웃, 보안, Consul 등)은 모두 config-service 가 제공한다.
+#   공통:  config-service/src/main/resources/config-repo/application.yml
+#   전용:  config-service/src/main/resources/config-repo/gateway-service.yml
+# 여기에는 "설정을 어디서, 어떤 이름으로 받아올지"만 남긴다. (책의 bootstrap.yml 역할)
 spring:
   application:
-    name: gateway-service
-
+    name: gateway-service # Config Server 에 요청할 설정 파일 이름 + Consul 등록 이름
+  config:
+    # 기동 시 Config Server 에서 설정을 가져온다.
+    # optional: 은 테스트에서 Config Client 를 끌 수 있게 하기 위함 (실제 실행은 아래 fail-fast 로 엄격하게)
+    import: optional:configserver:${CONFIG_SERVER_URI:http://localhost:8888}
   cloud:
-    # --- 서비스 디스커버리 (Consul) ---
-    consul:
-      host: ${CONSUL_HOST:localhost}
-      port: ${CONSUL_PORT:8500}
-      discovery:
-        health-check-path: /actuator/health
-        health-check-interval: 10s
-        instance-id: ${spring.application.name}:${random.value}
-        prefer-ip-address: true
-        health-check-critical-timeout: 1m
-        # 헬스 체크를 통과한(passing) 인스턴스만 조회 → 비정상 인스턴스로는 라우팅하지 않음
-        query-passing: true
-    gateway:
-      server:
-        webflux:
-          # --- 글로벌 타임아웃 (모든 라우트에 적용) ---
-          # 응답 없는 서비스를 무한정 기다리지 않고 빠르게 실패(504 Gateway Timeout)시킨다.
-          httpclient:
-            connect-timeout: 1000 # 다운스트림 서비스와 연결을 맺는 최대 시간 (ms)
-            response-timeout: 5s # 응답을 기다리는 최대 시간 (member 는 빠르므로 5초면 충분)
-          # --- 모든 라우트에 기본으로 적용될 필터 ---
-          default-filters:
-            # 커스텀 필터 팩토리 이름 (클래스명)
-            - AuthenticationFilter
-          routes:
-            # --- 회원 서비스 라우트 ---
-            - id: member-service-route
-              # lb://{서비스명}: Consul 에서 member-service 인스턴스 목록을 조회해 로드밸런싱
-              # (고정 주소 대신 이름으로 찾으므로 인스턴스가 늘거나 IP 가 바뀌어도 설정 변경 없음)
-              uri: lb://member-service
-              predicates:
-                - Path=/api/v1/members/**, /api/v1/admin/members/**
-              # 라우트 전용 필터 (게이트웨이 필터)
-              filters:
-                # 정식 표기: name + args
-                - name: AddRequestHeader
-                  args:
-                    name: X-Request-Source # 게이트웨이를 통과했다는 증표
-                    value: gateway-service
-                # 축약 표기: "필터이름=인자1, 인자2"
-                - AddResponseHeader=X-Response-Source, gateway-service
-                # 일시적 장애(배포 중, 네트워크 순단) 극복용 재시도
-                - name: Retry
-                  args:
-                    retries: 3 # 최대 3번 재시도 (최초 요청 포함 총 4번)
-                    statuses: # 재시도할 응답 상태
-                      - BAD_GATEWAY # 502
-                      - SERVICE_UNAVAILABLE # 503
-                      - GATEWAY_TIMEOUT # 504
-                    series: [] # 기본값(5xx 전체) 해제: 500 같은 서버 버그는 재시도해도 같으므로 제외
-                    methods: # 멱등성이 보장되는 메서드만! (POST 재시도 = 중복 가입/주문 위험)
-                      - GET
-                    backoff: # 지수 백오프: 100ms -> 200ms -> 400ms (최대 500ms)
-                      firstBackoff: 100ms
-                      maxBackoff: 500ms
-                      factor: 2
-                      basedOnPreviousValue: true
-            # (product/order 라우트는 해당 서비스를 만들 때 추가)
-
-            # --- API 문서 라우트: /{서비스}/v3/api-docs → 서비스의 /v3/api-docs ---
-            # (게이트웨이 자신의 /v3/api-docs 와 겹치지 않도록 서비스명 prefix 사용)
-            - id: member-api-docs-route
-              uri: lb://member-service
-              predicates:
-                - Path=/member/v3/api-docs
-              filters:
-                - RewritePath=/member/v3/api-docs, /v3/api-docs
-              # --- 라우트별 타임아웃 재정의 ---
-              # 문서 생성은 첫 호출 때 느릴 수 있으므로 글로벌(5초)보다 길게 기다린다.
-              metadata:
-                response-timeout: 10000 # ms
-                connect-timeout: 2000 # ms
-
-# JWT 검증용 비밀 키. member 서비스와 반드시 같아야 한다.
-# 기본값은 로컬 개발용. 운영에서는 JWT_SECRET 환경변수로 주입 (05장 Config Server 에서 중앙 관리 예정)
-jwt:
-  secret: ${JWT_SECRET:local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits}
-
-# 인증/인가 설정 (AuthenticationFilter)
-security:
-  # 토큰 없이 통과시킬 경로
-  public-paths:
-    - /api/v1/members/join
-    - /api/v1/members/login
-    - /*/v3/api-docs # 각 서비스 OpenAPI 문서 (Swagger UI)
-  # 경로별 필요 역할 (위에서부터 처음 일치하는 규칙 적용, 명시되지 않은 경로는 인증만 되면 통과)
-  required-roles:
-    - path: /api/v1/admin/**
-      role: ADMIN
-    - path: /api/v1/orders/**
-      role: USER
-
-# Swagger UI: http://localhost:8080/swagger-ui.html
-springdoc:
-  swagger-ui:
-    urls:
-      - name: member
-        url: /member/v3/api-docs
-    urls-primary-name: member
-
-management:
-  endpoints:
-    web:
-      exposure:
-        include: health, info
+    config:
+      fail-fast: true # Config Server 에 연결하지 못하면 기동 실패 (설정 없이 잘못 뜨는 것 방지)

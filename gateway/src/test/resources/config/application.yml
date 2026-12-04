@@ -1,7 +1,15 @@
 # 테스트 전용 설정 (classpath:/config/application.yml 은 main 의 application.yml 위에 덮어써진다)
-# 테스트에서는 Consul 서버가 없으므로 Consul 연동을 끄고,
-# member-service 인스턴스는 각 테스트가 SimpleDiscoveryClient 로 MockWebServer 주소를 등록한다.
+# - 테스트에서는 Config Server·Consul 서버가 없으므로 둘 다 끈다.
+# - 대신 config-service 의 설정 파일을 직접 읽어, 운영과 같은 중앙 설정으로 테스트한다.
+#   (Gradle 테스트의 작업 디렉터리 = 이 프로젝트 폴더)
 spring:
+  config:
+    import:
+      - file:../config-service/src/main/resources/config-repo/application.yml
+      - file:../config-service/src/main/resources/config-repo/gateway-service.yml
   cloud:
+    config:
+      enabled: false
+      fail-fast: false
     consul:
       enabled: false

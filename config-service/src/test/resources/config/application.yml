@@ -1,0 +1,5 @@
+# 테스트 전용 설정: Consul 서버가 없으므로 등록을 끈다.
+spring:
+  cloud:
+    consul:
+      enabled: false
