@@ -120,7 +120,7 @@ class OrderEventPublishTest(
 
         it("토픽은 발행하는 order 가 파티션 3개로 만든다 (KafkaAdmin + NewTopic)") {
             AdminClient.create(mapOf(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG to kafka.bootstrapServers)).use { admin ->
-                val topic = admin.describeTopics(listOf(OrderEventPublisher.TOPIC)).allTopicNames().get()[OrderEventPublisher.TOPIC]
+                val topic = admin.describeTopics(listOf(OrderTopics.PAID)).allTopicNames().get()[OrderTopics.PAID]
                 topic.shouldNotBeNull().partitions().size shouldBe 3
             }
         }

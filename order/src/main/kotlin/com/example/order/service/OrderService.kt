@@ -9,7 +9,9 @@ import com.example.order.command.UpdateShippingInfoCommand
 import com.example.order.domain.Order
 import com.example.order.domain.OrderRepository
 import com.example.order.domain.OrderStatus
+import com.example.order.event.OrderCreatedEvent
 import com.example.order.event.OrderPaidEvent
+import com.example.order.event.OrderStatusChangedEvent
 import jakarta.persistence.EntityNotFoundException
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.data.repository.findByIdOrNull
@@ -24,6 +26,10 @@ import org.springframework.transaction.annotation.Transactional
  * 변경은 JPA 변경 감지(dirty checking)로 커밋 시 UPDATE 된다.
  *
  * 명령은 결과 데이터를 돌려주지 않는다. (생성만 새 주문 ID) 조회는 OrderQueryService 가 맡는다.
+ *
+ * 읽기 모델(order_summaries)은 모른다 (09.04): 상태가 바뀌면 이벤트만 던지고,
+ * 커밋 후 Kafka 로 나간 이벤트를 프로젝터(OrderProjector)가 받아 읽기 모델을 고친다.
+ * (한 트랜잭션에서 두 모델에 모두 쓰는 '듀얼 라이트'는 하지 않는다)
  */
 @Service
 @Transactional // 명령은 모두 상태를 바꾸므로 클래스 전체에 쓰기 트랜잭션
@@ -58,10 +64,12 @@ class OrderService(
             receiverPhone = command.receiverPhone,
             address = command.address,
         )
-        return orderRepository.save(order).id!!
+        val saved = orderRepository.save(order)
+        eventPublisher.publishEvent(OrderCreatedEvent.from(saved))
+        return saved.id!!
     }
 
-    /** 배송지 변경 (결제 전에만 가능: Order.updateShippingInfo 의 규칙) */
+    /** 배송지 변경 (결제 전에만 가능: Order.updateShippingInfo 의 규칙). 읽기 모델에 배송지가 없으므로 이벤트 없음 */
     fun updateShippingInfo(command: UpdateShippingInfoCommand) {
         val order = findMyOrder(command.memberId, command.orderId)
         order.updateShippingInfo(command.receiverName, command.receiverPhone, command.address)
@@ -69,15 +77,18 @@ class OrderService(
 
     /** 고객 주문 취소 (배송 시작 전까지만 가능: Order.cancel 의 규칙) */
     fun cancelOrder(command: CancelOrderCommand) {
-        findMyOrder(command.memberId, command.orderId).cancel()
+        val order = findMyOrder(command.memberId, command.orderId)
+        order.cancel()
+        eventPublisher.publishEvent(OrderStatusChangedEvent.from(order))
     }
 
     /** 관리자 상태 변경. 결제 완료가 되면 이벤트를 발행한다 */
     fun changeStatus(command: ChangeOrderStatusCommand) {
         val order = orderRepository.findByIdOrNull(command.orderId) ?: throw notFound(command.orderId)
         order.changeStatus(command.status)
-        // 결제 완료 → 이벤트 발행 (실제 Kafka 전송은 커밋 후 OrderEventPublisher 가 수행)
-        if (command.status == OrderStatus.PAID) {
+        // 실제 Kafka 전송은 커밋 후 OrderEventPublisher 가 수행 (롤백되면 나가지 않음)
+        eventPublisher.publishEvent(OrderStatusChangedEvent.from(order)) // 읽기 모델용 (모든 상태)
+        if (command.status == OrderStatus.PAID) { // 결제 완료 → shipping 용
             eventPublisher.publishEvent(OrderPaidEvent.from(order))
         }
     }

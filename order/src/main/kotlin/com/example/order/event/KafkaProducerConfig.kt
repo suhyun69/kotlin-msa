@@ -13,7 +13,7 @@ import org.springframework.kafka.support.serializer.JacksonJsonSerializer
 import tools.jackson.databind.json.JsonMapper
 
 /**
- * 주문 이벤트 발행용 Spring Kafka 설정 (wikidocs 08.04)
+ * 주문 이벤트 발행용 Spring Kafka 설정 (wikidocs 08.04, 09.04 에서 생성·상태 변경 이벤트 추가)
  *
  * 책은 직렬화기·acks 를 spring.kafka.producer.* (yml)에 적지만, 여기서는 코드로 이 템플릿에만 적용한다.
  * Spring Cloud Bus 의 Kafka 바인더도 spring.kafka.producer.* 를 그대로 가져다 쓰기 때문에
@@ -27,7 +27,7 @@ class KafkaProducerConfig {
     fun orderEventKafkaTemplate(
         kafkaProperties: KafkaProperties,
         jsonMapper: JsonMapper, // 스프링이 구성한 JsonMapper (코틀린 모듈 포함)
-    ): KafkaTemplate<String, OrderPaidEvent> {
+    ): KafkaTemplate<String, Any> { // 값: 주문 이벤트들 (OrderPaidEvent, OrderCreatedEvent, OrderStatusChangedEvent)
         val config = kafkaProperties.buildProducerProperties() + mapOf(
             // 모든 복제본(ISR)에 기록돼야 성공 (Kafka 3.0+ 기본값이지만 의도를 드러내려고 명시)
             ProducerConfig.ACKS_CONFIG to "all",
@@ -39,7 +39,7 @@ class KafkaProducerConfig {
             StringSerializer(), // 키: orderId 문자열
             // 값: JSON. noTypeInfo() = __TypeId__ 헤더(com.example.order... 클래스 이름)를 붙이지 않는다.
             // 구독자는 자기 패키지의 클래스로 받으므로 발행자의 클래스 이름은 필요 없고, 내부 구현만 노출된다.
-            JacksonJsonSerializer<OrderPaidEvent>(jsonMapper).noTypeInfo(),
+            JacksonJsonSerializer<Any>(jsonMapper).noTypeInfo(),
         )
         return KafkaTemplate(producerFactory)
     }
@@ -50,7 +50,15 @@ class KafkaProducerConfig {
      * 같은 키(orderId)는 항상 같은 파티션 → 한 주문의 이벤트는 순서가 보장된다.
      */
     @Bean
-    fun orderPaidTopic(): NewTopic = TopicBuilder.name(OrderEventPublisher.TOPIC)
+    fun orderPaidTopic(): NewTopic = orderTopic(OrderTopics.PAID)
+
+    @Bean
+    fun orderCreatedTopic(): NewTopic = orderTopic(OrderTopics.CREATED)
+
+    @Bean
+    fun orderStatusChangedTopic(): NewTopic = orderTopic(OrderTopics.STATUS_CHANGED)
+
+    private fun orderTopic(name: String): NewTopic = TopicBuilder.name(name)
         .partitions(3)
         .replicas(1) // 로컬 브로커 1대. 운영에서는 3 이상
         .build()

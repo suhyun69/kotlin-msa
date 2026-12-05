@@ -11,7 +11,7 @@
 | gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 05절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시, 프로파일) |
 | member | [`member/`](member) | 회원 API | 05장 05절 (역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
 | product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 독립 서비스 (연동은 06·07장) |
-| order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 09장 03절 (CQRS 명령·조회 모델 분리, Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 결제 완료 이벤트 발행: Spring Kafka `KafkaTemplate`) |
+| order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 09장 04절 (CQRS 명령·조회 모델 분리 + 이벤트 프로젝터로 동기화, Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 결제 완료 이벤트 발행: Spring Kafka `KafkaTemplate`) |
 | payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 독립 서비스 (연동은 06·07장) |
 | shipping | [`shipping/`](shipping) | 배송 API (발송·배송 완료·추적) + 결제 완료 이벤트로 배송 자동 생성 | 08장 04절 (`@KafkaListener` 구독, 멱등성, 재시도·DLT) |
 | config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) + 설정 변경 감지·Bus 방송, 프로파일별 설정 | 05장 05절 |
@@ -34,6 +34,7 @@
 
 이벤트 (08.04): order ─(PAID 시 KafkaTemplate, 키=orderId)─▶ kafka: ecommerce.orders.paid (파티션 3) ─(그룹 shipping-service-group)─▶ shipping (@KafkaListener → 배송 READY 생성)
                처리 실패 시 총 3번 시도 → ecommerce.orders.paid.dlt (DLT)
+CQRS (09.04):  order ─(생성·상태 변경)─▶ ecommerce.orders.created / ecommerce.orders.status-changed ─(그룹 order-projection-group)─▶ order 프로젝터 → order_summaries
 설정 변경 시: config-repo 파일 수정 ─▶ config-service(파일 감시) ─▶ kafka :9094 (springCloudBus 토픽) ─▶ 모든 서비스 자동 리프레시
 ```
 
@@ -157,6 +158,7 @@ kotlin-msa/
 | 09.01 | CQRS 패턴의 이해 | 개념 절 |
 | [09.02](https://wikidocs.net/298498) | Command 모델: 명령 객체 + 애그리거트 메서드 + Command Handler, 배송지 변경 API | order |
 | [09.03](https://wikidocs.net/298499) | Query 모델: 조회 전용 테이블 `order_summaries` + 조회 리포지토리·서비스, 명령/조회 컨트롤러 분리 | order |
+| [09.04](https://wikidocs.net/298500) | 쓰기 → 읽기 동기화: 듀얼 라이트 대신 이벤트(생성·상태 변경) + 프로젝터(`@KafkaListener`) | order |
 
 ## 빠른 시작
 
@@ -311,6 +313,12 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 목록 응답 | `OrderSummary` 엔티티를 그대로 JSON으로 | `OrderSummaryResponse` DTO | 엔티티를 API 계약으로 노출하지 않음 |
 | 읽기 모델을 쓰는 조회 | 내 주문 목록 | 내 주문 목록만. 상세·관리자 목록은 쓰기 모델 그대로 | 상세는 항목·배송지까지 필요하고 방금 바꾼 값이 바로 보여야 함 (요약 모델로는 부족) |
 | 기존 주문 | (새 프로젝트라 없음) | `V2` 마이그레이션에서 기존 주문을 `order_summaries`로 한 번 옮김 | 이미 있는 주문이 목록에서 사라지지 않도록 |
+| 동기화 이벤트 (09.04) | `OrderCreatedEvent`, `OrderCancelledEvent` | `OrderCreatedEvent` + `OrderStatusChangedEvent`(결제·배송·취소 모든 전이) | 취소만 반영하면 결제·배송 상태가 목록에 안 바뀜 |
+| 프로젝터의 상품명 | 프로젝터가 Feign으로 product 조회 | 이벤트에 주문 시점 상품명(스냅숏)을 담아 그대로 사용 | 주문에 이미 스냅숏이 있음. 프로젝터가 product 장애에 묶이지 않음 |
+| 프로젝터 실패 처리 | 예외를 로그만 남기고 삼킴 | 예외를 던져 재시도(0.5초부터 4번) → `<토픽>.dlt` | 삼키면 읽기 모델이 조용히 틀어짐. 상태 변경이 생성보다 먼저 오는 경우(토픽이 달라 순서 보장 없음)도 재시도로 해결 |
+| 중복 이벤트 | - | 생성은 이미 있으면 건너뜀, 상태 변경은 같은 값을 덮어써도 결과 동일 | 최소 한 번 전달 (07.05와 같은 이유) |
+| 이벤트 역직렬화 (order) | `spring.kafka.consumer.value-deserializer: JsonDeserializer` | 부트 기본 `StringDeserializer` + `StringJacksonJsonMessageConverter` Bean (리스너 파라미터 타입으로 변환) | 리스너마다 이벤트 타입이 다름. yml을 건드리지 않아 Bus에 영향 없음 (08.04) |
+| 09.03~09.04 사이 주문 | (새 프로젝트라 없음) | `V3` 마이그레이션으로 빠진 요약 추가·상태 맞춤 | 프로젝터 도입 전에는 이벤트가 없었음 |
 | 컨트롤러 | "분리할 수도 있다" | `OrderCommandController`(POST·PATCH) / `OrderQueryController`(GET)로 분리 | 같은 경로(`/api/v1/orders`), 메서드로 역할 구분 |
 | 이벤트 클래스 위치 | 공통 모듈 또는 각 서비스 | 구독하는 서비스(`shipping/event/OrderPaidEvent`)에 필요한 필드만 정의 | 서비스 간 공유 라이브러리 결합을 피함 (JSON으로 주고받음) |
 | DB 공통 설정 | 서비스마다 반복 | JPA·Flyway 설정은 `application.yml`, prod DB 접속 정보(`${DB_URL}` 등)는 `application-prod.yml`에 한 번만 | DB를 쓰는 서비스가 5개로 늘어 중복 제거 |
@@ -631,7 +639,7 @@ Swagger UI에서는 로그인 API로 받은 `accessToken`을 우측 상단 **Aut
 ## 이커머스 서비스 (product · order · payment · shipping)
 
 member와 같은 구조(독립 Gradle 프로젝트, `api`/`service`/`domain` 패키지, PostgreSQL + Flyway, Kotest + Testcontainers)로 만든 네 서비스입니다.
-다른 서비스의 데이터는 ID로만 참조합니다. (상품 ID, 주문 ID, 회원 ID) 서비스 간 호출은 order → product(Feign + 재시도·서킷 브레이커·폴백, 06장) 하나이고, 이벤트는 order가 `ecommerce.orders.paid`로 발행하고 shipping이 구독해 배송을 만듭니다. (07장 Spring Cloud Stream → 08.04에서 Spring Kafka로 교체) 나머지는 아직 독립적으로 동작합니다.
+다른 서비스의 데이터는 ID로만 참조합니다. (상품 ID, 주문 ID, 회원 ID) 서비스 간 호출은 order → product(Feign + 재시도·서킷 브레이커·폴백, 06장) 하나이고, 이벤트는 order가 `ecommerce.orders.paid`로 발행하고 shipping이 구독해 배송을 만듭니다. (07장 Spring Cloud Stream → 08.04에서 Spring Kafka로 교체) order는 자기 읽기 모델을 위해 생성·상태 변경 이벤트도 발행·구독합니다. (09.04) 나머지는 아직 독립적으로 동작합니다.
 서비스 간 연동(주문 시 재고 확인, 결제 완료 → 주문 상태 변경 → 배송 생성 등)은 06장(동기 호출·서킷 브레이커), 07장(이벤트)에서 붙입니다.
 
 ```
@@ -710,7 +718,37 @@ OrderQueryController (GET) ─▶ OrderQueryService (readOnly)
 | 코드 | `domain/Order`, `OrderRepository` | `query/OrderSummary`, `OrderSummaryRepository` (규칙 없음) |
 
 - 두 모델은 같은 DB의 다른 테이블이지만 FK로 묶지 않았습니다. 읽기 모델은 나중에 다른 저장소(Elasticsearch, Redis 등)로 옮길 수 있습니다.
-- **아직 동기화가 없습니다.** 명령은 쓰기 모델에만 저장하므로, 09.03 이후 새로 만든 주문과 상태 변경은 목록에 반영되지 않습니다. (상세에는 보임) → 09.04에서 이벤트 + 프로젝터로 채웁니다. `V2` 마이그레이션 이전의 주문은 한 번 옮겨 두었습니다.
+- 읽기 모델은 아래 프로젝터만 쓰고 고칩니다. `V2`·`V3` 마이그레이션 이전의 주문은 SQL로 한 번 옮겨 두었습니다.
+
+#### 쓰기 → 읽기 동기화: 이벤트 + 프로젝터 (CQRS, 09.04)
+
+```
+OrderService (명령) ── orders 에만 쓰고 커밋 ──▶ OrderEventPublisher (AFTER_COMMIT)
+    ├─ 주문 생성       ─▶ ecommerce.orders.created        ─┐ (키 = orderId)
+    └─ 상태 변경(모두) ─▶ ecommerce.orders.status-changed ─┤
+                                                           ▼  그룹 order-projection-group
+                                    OrderProjector (@KafkaListener) ─▶ order_summaries 생성·상태 갱신
+```
+
+- **듀얼 라이트를 하지 않습니다.** 명령 핸들러가 한 트랜잭션에서 두 모델에 모두 쓰면, 쓰기가 읽기 모델 구조를 알아야 하고 읽기 테이블까지 잠급니다. 읽기 저장소를 다른 DB로 옮기면 한 트랜잭션으로 묶을 수도 없습니다.
+- 명령 핸들러는 이벤트만 던지고 읽기 모델을 모릅니다. 프로젝터는 같은 order 서비스 안에 있지만 일부러 Kafka를 거칩니다. 그래서 읽기 모델이 늦거나 실패해도 주문 처리에는 영향이 없습니다.
+- **최종 일관성:** 쓰기 직후 목록에 잠깐 옛 값이 보일 수 있습니다. (로컬에서는 수십 ms) 상세 조회는 쓰기 모델을 읽어 항상 최신입니다.
+- 배송지 변경은 읽기 모델에 배송지가 없어 이벤트를 내지 않습니다.
+
+| 상황 | 프로젝터 동작 |
+|---|---|
+| 주문 생성 | 요약 행 생성 (대표 상품명 = 첫 항목, 항목 수, 총액, `CREATED`) |
+| 같은 생성 이벤트가 다시 옴 | 이미 있으면 건너뜀 |
+| 상태 변경 (결제·배송·취소) | 요약 행의 상태만 바꿈. 같은 주문의 상태 변경끼리는 같은 파티션이라 순서대로 |
+| 상태 변경이 생성보다 먼저 옴 (토픽이 달라 순서 보장 없음) | 요약 행이 없으면 예외 → 0.5·1·2·4초 간격 재시도 사이에 생성이 처리되면 반영 |
+| 끝내 요약 행이 없음 | `ecommerce.orders.status-changed.dlt`로 격리, 다음 메시지 계속 |
+
+```bash
+make logs s=order   # → OrderCreatedEvent sent to ecommerce.orders.created ... / Projecting OrderCreatedEvent: orderId=15
+docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group order-projection-group
+```
+
+- 남은 과제: 커밋 후 Kafka 전송이 실패하면 읽기 모델이 그 변경을 영영 못 받습니다. (결제 완료 이벤트와 같은 문제) → 11장 트랜잭셔널 아웃박스
 
 #### 결제 완료 이벤트 발행 (KafkaTemplate, 07.04 → 08.04)
 
@@ -926,6 +964,6 @@ cd order && ./gradlew bootRun     # DB 기본 주소: localhost:5435/order (conf
 | 서비스 | DB (호스트 포트) | 마이그레이션 | 테스트 |
 |---|---|---|---|
 | product | `product` (5434) | V1 `products` | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404) |
-| order | `order` (5435) | V1 `orders`, `order_items` / V2 `order_summaries` (읽기 모델, 기존 주문 이관) | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문 목록은 읽기 모델에서 최신순·요약 필드만·쓰기 모델에만 있는 주문은 아직 없음, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
+| order | `order` (5435) | V1 `orders`, `order_items` / V2 `order_summaries` (읽기 모델, 기존 주문 이관) / V3 읽기 모델 재동기화 | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문 목록은 읽기 모델에서 최신순·요약 필드만, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `OrderProjectorTest`(주문 생성 → 잠시 뒤 목록에 요약, 결제 → 취소가 차례로 반영, 상태 변경이 생성보다 먼저 와도 재시도로 반영, 중복 생성은 하나만, 끝내 없는 주문은 DLT), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
 | payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제) |
 | shipping | `shipping` (5437) | V1 `shipments` (주문 ID 유니크) | `ShipmentTest`(상태 전이), `ShipmentControllerTest`(생성·중복 409·발송·완료·고객 추적), `ShippingEventConsumerTest`(Testcontainers Kafka에 일반 `KafkaProducer`로 키 + JSON 발행 → 배송 `READY` 생성, 중복 이벤트는 하나만, 처리 실패는 3번 시도 후 DLT(실패 원인 헤더)·다음 메시지 정상 처리, 깨진 JSON은 원본 그대로 DLT) |
