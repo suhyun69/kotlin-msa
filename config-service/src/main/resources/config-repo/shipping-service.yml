@@ -25,3 +25,15 @@ spring:
         onOrderPaid-in-0:
           destination: ecommerce.orders.paid # 구독할 Kafka 토픽
           group: shipping-service-group # 컨슈머 그룹: 같은 그룹의 인스턴스 중 하나만 메시지를 받는다 (인스턴스를 늘려도 중복 처리 없음)
+          # --- 실패 처리 (wikidocs 07.05): 처리 중 예외가 나면 재시도 ---
+          consumer:
+            max-attempts: 3 # 총 3번 시도 (첫 시도 포함). 바인더 기본값과 같지만 명시
+            back-off-initial-interval: 1000 # 1초 → 2초 (지수 백오프)
+            back-off-multiplier: 2.0
+      kafka:
+        bindings:
+          onOrderPaid-in-0:
+            consumer:
+              # 재시도를 다 써도 실패한 메시지(Poison Pill)를 DLQ 토픽으로 격리 → 뒤 메시지 처리가 막히지 않음
+              # 기본은 꺼져 있다(실패 메시지는 로그만 남고 건너뜀). 토픽: error.ecommerce.orders.paid.shipping-service-group
+              enable-dlq: true

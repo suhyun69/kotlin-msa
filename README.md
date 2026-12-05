@@ -13,7 +13,7 @@
 | product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 독립 서비스 (연동은 06·07장) |
 | order | [`order/`](order) | 주문 API (주문 생성·취소, 상태 전이) | 07장 04절 (Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 결제 완료 이벤트 발행) |
 | payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 독립 서비스 (연동은 06·07장) |
-| shipping | [`shipping/`](shipping) | 배송 API (발송·배송 완료·추적) + 주문 결제 이벤트 구독 | 07장 03절 (Spring Cloud Stream 컨슈머) |
+| shipping | [`shipping/`](shipping) | 배송 API (발송·배송 완료·추적) + 결제 완료 이벤트로 배송 자동 생성 | 07장 05절 (Spring Cloud Stream 구독, 멱등성, 재시도·DLQ) |
 | config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) + 설정 변경 감지·Bus 방송, 프로파일별 설정 | 05장 05절 |
 | consul | `docker-compose.yml` | 서비스 디스커버리 (HashiCorp Consul) | 05장 02절 |
 | kafka | `docker-compose.yml` | 메시지 브로커 (Spring Cloud Bus 전파용, KRaft 단일 노드) | 05장 04절 |
@@ -32,7 +32,8 @@
                                └─(/api/v1/shipments/**)─▶ shipping :8085 ──▶ shipping-db :5437
                                  (관리자 API /api/v1/admin/{members|products|orders|payments|shipments}/** 도 같은 서비스로)
 
-이벤트 (07장): order ─(PAID 시 StreamBridge)─▶ kafka: ecommerce.orders.paid ─(그룹 shipping-service-group)─▶ shipping (onOrderPaid)
+이벤트 (07장): order ─(PAID 시 StreamBridge)─▶ kafka: ecommerce.orders.paid ─(그룹 shipping-service-group)─▶ shipping (onOrderPaid → 배송 READY 생성)
+              처리 실패 시 재시도 3번 → error.ecommerce.orders.paid.shipping-service-group (DLQ)
 설정 변경 시: config-repo 파일 수정 ─▶ config-service(파일 감시) ─▶ kafka :9094 (springCloudBus 토픽) ─▶ 모든 서비스 자동 리프레시
 ```
 
@@ -150,6 +151,7 @@ kotlin-msa/
 | 07.01~07.02 | 이벤트 기반 아키텍처, 메시지 큐(Kafka vs RabbitMQ) | 개념 절 (Kafka는 05.04에서 구성) |
 | [07.03](https://wikidocs.net/298452) | Spring Cloud Stream 함수형 모델: 컨슈머 함수 + 바인딩 설정 | shipping, config-service |
 | [07.04](https://wikidocs.net/298450) | 이벤트 발행: `StreamBridge`로 주문 결제 완료 이벤트 발행 | order, config-service |
+| [07.05](https://wikidocs.net/298453) | 이벤트 구독: 결제 완료 이벤트로 배송 시작, 멱등성, 재시도·DLQ | shipping, config-service |
 
 ## 빠른 시작
 
@@ -285,6 +287,10 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 발행 타이밍 | 트랜잭션 안에서 바로 `streamBridge.send` | 스프링 이벤트 → `@TransactionalEventListener(AFTER_COMMIT)`에서 발행 | 커밋 전에 보내면 롤백돼도 이벤트가 나감. 커밋 후 발행 실패(유실)는 11장 아웃박스에서 해결 |
 | 이벤트 금액 타입 | `BigDecimal` | `Long` | 이 프로젝트의 금액은 모두 원 단위 `Long` |
 | 이벤트 필드 | 주문 ID·회원 ID·총액·주문 항목 | + 받는 사람 이름·연락처·주소 | 07.05에서 shipping이 order를 다시 호출하지 않고 배송을 만들 수 있도록 |
+| 배송지 정보 | 이벤트에 없어 생략 (이벤트를 풍부하게 하거나 order 동기 호출 제안) | 07.04에서 이벤트에 받는 사람 정보를 넣어 그대로 사용 | 배송 엔티티가 받는 사람 정보를 필수로 가짐. 동기 호출은 order 장애에 다시 묶임 |
+| DLQ | 기본으로 동작한다고 설명 | `enable-dlq: true` 명시 (재시도 `max-attempts: 3`, 1초→2초 백오프) | Kafka 바인더는 DLQ가 기본으로 꺼져 있어, 실패 메시지가 로그만 남고 건너뛰어짐 |
+| 재시도 횟수 | "3번 더" | 총 3번 (첫 시도 포함) | 바인더의 `max-attempts`는 첫 시도를 포함 |
+| 수동 배송 생성 | - | 관리자 `POST /api/v1/admin/shipments`는 그대로 둠 | 이벤트를 놓쳤을 때의 복구 수단. 이미 있으면 409, 이벤트는 멱등하게 건너뜀 |
 | 이벤트 클래스 위치 | 공통 모듈 또는 각 서비스 | 구독하는 서비스(`shipping/event/OrderPaidEvent`)에 필요한 필드만 정의 | 서비스 간 공유 라이브러리 결합을 피함 (JSON으로 주고받음) |
 | DB 공통 설정 | 서비스마다 반복 | JPA·Flyway 설정은 `application.yml`, prod DB 접속 정보(`${DB_URL}` 등)는 `application-prod.yml`에 한 번만 | DB를 쓰는 서비스가 5개로 늘어 중복 제거 |
 
@@ -604,12 +610,12 @@ Swagger UI에서는 로그인 API로 받은 `accessToken`을 우측 상단 **Aut
 ## 이커머스 서비스 (product · order · payment · shipping)
 
 member와 같은 구조(독립 Gradle 프로젝트, `api`/`service`/`domain` 패키지, PostgreSQL + Flyway, Kotest + Testcontainers)로 만든 네 서비스입니다.
-다른 서비스의 데이터는 ID로만 참조합니다. (상품 ID, 주문 ID, 회원 ID) 서비스 간 호출은 order → product(Feign + 재시도·서킷 브레이커·폴백, 06장) 하나이고, 이벤트는 order가 `ecommerce.orders.paid`로 발행하고(07.04) shipping이 구독합니다(07.03). 나머지는 아직 독립적으로 동작합니다.
+다른 서비스의 데이터는 ID로만 참조합니다. (상품 ID, 주문 ID, 회원 ID) 서비스 간 호출은 order → product(Feign + 재시도·서킷 브레이커·폴백, 06장) 하나이고, 이벤트는 order가 `ecommerce.orders.paid`로 발행하고(07.04) shipping이 구독해 배송을 만듭니다(07.05). 나머지는 아직 독립적으로 동작합니다.
 서비스 간 연동(주문 시 재고 확인, 결제 완료 → 주문 상태 변경 → 배송 생성 등)은 06장(동기 호출·서킷 브레이커), 07장(이벤트)에서 붙입니다.
 
 ```
-일반적인 구매 흐름 (지금은 각 단계를 API로 직접 호출)
-상품 조회 ─▶ 주문 생성(CREATED) ─▶ 결제 승인(APPROVED) ─▶ 주문 PAID ─▶ 배송 생성(READY)
+일반적인 구매 흐름 (배송 생성만 이벤트로 자동, 나머지는 API로 직접 호출)
+상품 조회 ─▶ 주문 생성(CREATED) ─▶ 결제 승인(APPROVED) ─▶ 주문 PAID ═(OrderPaidEvent)═▶ 배송 자동 생성(READY)
          ─▶ 발송(SHIPPED, 운송장) ─▶ 주문 SHIPPING ─▶ 배송 완료(DELIVERED) ─▶ 주문 DELIVERED
 ```
 
@@ -766,33 +772,44 @@ OrderService ─▶ [서킷 브레이커 + TimeLimiter 4초 ─▶ (Retry 최대
 |---|---|---|---|
 | GET | `/api/v1/shipments?orderId=` | 내 배송 목록 (주문별 배송 추적) | `USER` |
 | GET | `/api/v1/shipments/{shipmentId}` | 내 배송 상세 | `USER` |
-| POST | `/api/v1/admin/shipments` | 배송 생성 (주문당 하나, 중복 409) → `READY` (201) | `ADMIN` |
+| POST | `/api/v1/admin/shipments` | 배송 수동 생성 (이벤트를 놓쳤을 때. 주문당 하나, 중복 409) → `READY` (201) | `ADMIN` |
 | GET | `/api/v1/admin/shipments?status=` | 전체 배송 (상태 필터) | `ADMIN` |
 | POST | `/api/v1/admin/shipments/{shipmentId}/ship` | 발송 (택배사·운송장 번호) `READY → SHIPPED` | `ADMIN` |
 | POST | `/api/v1/admin/shipments/{shipmentId}/deliver` | 배송 완료 `SHIPPED → DELIVERED` | `ADMIN` |
 | POST | `/api/v1/admin/shipments/{shipmentId}/cancel` | 배송 취소 (`READY`만) | `ADMIN` |
 
-- 지금은 관리자가 배송을 생성하며, 07장에서 "결제 완료" 이벤트를 받아 자동 생성하도록 바꿀 예정입니다.
+- 배송은 주문이 `PAID`가 될 때 발행되는 결제 완료 이벤트를 받아 자동으로 만들어집니다. (07.05)
 
-#### 이벤트 구독 (Spring Cloud Stream, 07.03)
+#### 이벤트 구독 (Spring Cloud Stream, 07.03 · 07.05)
 
 비즈니스 로직은 Kafka API(`KafkaConsumer`, `@KafkaListener`)를 쓰지 않고 **표준 함수**로만 작성하고, 어떤 토픽에 연결할지는 설정이 정합니다. 바인더 의존성과 설정만 바꾸면 RabbitMQ 등으로 교체할 수 있습니다. (JPA가 DB를 추상화하는 것과 같은 원리)
 
 | 개념 | 이 프로젝트 |
 |---|---|
 | 바인더 (브로커 어댑터) | `spring-cloud-stream-binder-kafka` |
-| 함수 | `ShippingEventConsumer.onOrderPaid(): (OrderPaidEvent) -> Unit` (`Consumer`, 지금은 로그만 남김. 배송 생성은 07.05) |
+| 함수 | `ShippingEventConsumer.onOrderPaid(): (OrderPaidEvent) -> Unit` (`Consumer`) → `ShipmentService.startShipping` (배송 `READY` 생성) |
 | 바인딩 | `onOrderPaid-in-0` → 토픽 `ecommerce.orders.paid`, 컨슈머 그룹 `shipping-service-group` (`config-repo/shipping-service.yml`) |
 
+- 같은 그룹의 인스턴스가 여러 개면 메시지는 그중 하나만 받습니다. (shipping을 늘려도 배송이 중복 생성되지 않음) 그룹을 지정하지 않으면 인스턴스마다 익명 그룹이 생겨 모두가 받습니다. (Bus가 이 방식)
+
+| 상황 | 동작 |
+|---|---|
+| 정상 | 이벤트의 주문 ID·회원 ID·받는 사람 정보로 배송 `READY` 생성 |
+| 같은 이벤트가 다시 옴 (Kafka는 "최소 한 번" 전달) | 멱등성: 이미 배송이 있으면 건너뜀 (`already started` 로그). 동시에 와도 `order_id` 유니크 제약이 막음 |
+| 처리 중 예외 (DB 장애 등) | 컨슈머가 예외를 다시 던짐 → 바인더가 총 3번 시도 (1초 → 2초 백오프) |
+| 재시도해도 실패 (Poison Pill, 예: 받는 사람 이름이 빈 이벤트) | DLQ 토픽 `error.ecommerce.orders.paid.shipping-service-group`으로 격리, 뒤 메시지는 계속 처리 |
+
 ```bash
-# order 에서 주문을 PAID 로 바꾸면 자동 발행된다 (07.04). 콘솔 프로듀서로 직접 발행할 수도 있다
-echo '{"orderId":2001,"memberId":7}' | docker compose exec -T kafka \
-  /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic ecommerce.orders.paid
-make logs s=shipping   # → OrderPaidEvent received: OrderPaidEvent(orderId=2001, memberId=7)
+# 주문을 PAID 로 바꾸면 배송이 자동 생성된다 (아래 호출 예시 참고)
+make logs s=shipping   # → Shipment created for orderId: 9
 docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group shipping-service-group
+# DLQ 에 격리된 메시지 확인
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
+  --topic error.ecommerce.orders.paid.shipping-service-group --from-beginning
 ```
 
-- 같은 그룹의 인스턴스가 여러 개면 메시지는 그중 하나만 받습니다. (shipping을 늘려도 배송이 중복 생성되지 않음) 그룹을 지정하지 않으면 인스턴스마다 익명 그룹이 생겨 모두가 받습니다. (Bus가 이 방식)
+- 컨슈머에서 예외를 삼키면 메시지가 '처리됨'으로 커밋되어 유실되므로, 로그만 남기고 다시 던집니다.
+- DLQ에 쌓인 메시지는 원인을 고친 뒤 수동으로 다시 발행해 복구합니다.
 
 ### 호출 예시 (게이트웨이 8080)
 
@@ -808,8 +825,7 @@ curl -X POST $G/api/v1/orders -H "$J" -H "Authorization: Bearer $TOKEN" \
   -d '{"items":[{"productId":1,"productName":"기계식 키보드","unitPrice":89000,"quantity":2}],"receiverName":"홍길동","receiverPhone":"010-1234-5678","address":"서울"}'
 curl -X POST $G/api/v1/payments -H "$J" -H "Authorization: Bearer $TOKEN" -d '{"orderId":1,"amount":178000,"method":"CARD"}'
 curl -X PATCH $G/api/v1/admin/orders/1/status -H "$J" -H "Authorization: Bearer $ADMIN" -d '{"status":"PAID"}'
-curl -X POST $G/api/v1/admin/shipments -H "$J" -H "Authorization: Bearer $ADMIN" \
-  -d '{"orderId":1,"memberId":2,"receiverName":"홍길동","receiverPhone":"010-1234-5678","address":"서울"}'
+# → 결제 완료 이벤트로 배송이 자동 생성됨 (READY)
 curl -X POST $G/api/v1/admin/shipments/1/ship -H "$J" -H "Authorization: Bearer $ADMIN" -d '{"carrier":"CJ대한통운","trackingNumber":"123456789"}'
 curl "$G/api/v1/shipments?orderId=1" -H "Authorization: Bearer $TOKEN"   # 배송 추적
 ```
@@ -829,4 +845,4 @@ cd order && ./gradlew bootRun     # DB 기본 주소: localhost:5435/order (conf
 | product | `product` (5434) | V1 `products` | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404) |
 | order | `order` (5435) | V1 `orders`, `order_items` | `OrderTest`(생성 검증·상태 전이), `OrderControllerTest`(생성·내 주문·취소·관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용 확인, 취소·실패한 변경은 미발행), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
 | payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제) |
-| shipping | `shipping` (5437) | V1 `shipments` (주문 ID 유니크) | `ShipmentTest`(상태 전이), `ShipmentControllerTest`(생성·중복 409·발송·완료·고객 추적), `ShippingEventConsumerTest`(Testcontainers Kafka에 `StreamBridge`로 발행 → `onOrderPaid` 수신) |
+| shipping | `shipping` (5437) | V1 `shipments` (주문 ID 유니크) | `ShipmentTest`(상태 전이), `ShipmentControllerTest`(생성·중복 409·발송·완료·고객 추적), `ShippingEventConsumerTest`(Testcontainers Kafka에 `StreamBridge`로 발행 → 배송 `READY` 생성, 중복 이벤트는 하나만, Poison Pill은 3번 시도 후 DLQ·뒤 메시지 정상 처리) |
