@@ -11,3 +11,17 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5437/shipping}
     username: ${DB_USERNAME:shipping}
     password: ${DB_PASSWORD:shipping}
+
+  # --- Spring Cloud Stream: 이벤트 구독 (wikidocs 07.03) ---
+  # 브로커 주소(spring.cloud.stream.kafka.binder.brokers)는 공통 설정(application.yml)에 있다.
+  cloud:
+    function:
+      # 활성화할 함수 Bean 이름 (여러 개면 ; 로 구분)
+      # Spring Cloud Bus 가 기동 시 자신의 busConsumer 를 자동으로 덧붙이므로 여기엔 적지 않는다.
+      definition: onOrderPaid
+    stream:
+      bindings:
+        # 바인딩 이름 형식: <함수 이름>-<in|out>-<인덱스>
+        onOrderPaid-in-0:
+          destination: ecommerce.orders.paid # 구독할 Kafka 토픽
+          group: shipping-service-group # 컨슈머 그룹: 같은 그룹의 인스턴스 중 하나만 메시지를 받는다 (인스턴스를 늘려도 중복 처리 없음)
