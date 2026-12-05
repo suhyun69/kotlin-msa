@@ -10,7 +10,9 @@ import com.example.order.client.ProductServiceUnavailableException
 import com.example.order.domain.Order
 import com.example.order.domain.OrderRepository
 import com.example.order.domain.OrderStatus
+import com.example.order.event.OrderPaidEvent
 import jakarta.persistence.EntityNotFoundException
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -20,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional
 class OrderService(
     private val orderRepository: OrderRepository,
     private val productServiceClient: ProductServiceClient, // Feign 클라이언트 주입
+    private val eventPublisher: ApplicationEventPublisher, // 스프링 내부 이벤트 (커밋 후 Kafka 로 발행)
 ) {
     /**
      * 주문 생성. 상품마다 product-service 를 호출해 판매 중인지, 재고가 충분한지 확인한다.
@@ -69,7 +72,12 @@ class OrderService(
     fun changeStatus(orderId: Long, request: ChangeOrderStatusRequest): OrderResponse {
         val order = orderRepository.findByIdOrNull(orderId)
             ?: throw EntityNotFoundException("해당 ID의 주문을 찾을 수 없습니다: $orderId")
-        return order.apply { changeStatus(request.status) }.toResponse()
+        order.changeStatus(request.status)
+        // 결제 완료 → 이벤트 발행 (실제 Kafka 전송은 커밋 후 OrderEventPublisher 가 수행)
+        if (request.status == OrderStatus.PAID) {
+            eventPublisher.publishEvent(OrderPaidEvent.from(order))
+        }
+        return order.toResponse()
     }
 
     /** 다른 회원의 주문은 존재 여부도 드러내지 않도록 404 로 처리 */

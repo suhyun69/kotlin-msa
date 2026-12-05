@@ -44,6 +44,9 @@ dependencies {
 	implementation("org.springframework.cloud:spring-cloud-starter-config")
 	// Spring Cloud Bus (Kafka): config-service 가 방송한 리프레시 이벤트를 받아 스스로 설정 갱신
 	implementation("org.springframework.cloud:spring-cloud-starter-bus-kafka")
+	// Spring Cloud Stream + Kafka 바인더: StreamBridge 로 주문 이벤트 발행 (Bus 와 별개로 비즈니스 이벤트용)
+	implementation("org.springframework.cloud:spring-cloud-stream")
+	implementation("org.springframework.cloud:spring-cloud-stream-binder-kafka")
 	// OpenFeign: 인터페이스 선언만으로 다른 서비스(product-service)를 호출하는 선언적 REST 클라이언트
 	implementation("org.springframework.cloud:spring-cloud-starter-openfeign")
 	// @FeignClient(name = "product-service") → Consul 에서 인스턴스를 찾아 로드밸런싱
@@ -66,6 +69,8 @@ dependencies {
 	testImplementation("org.springframework.boot:spring-boot-testcontainers")
 	testImplementation("org.testcontainers:testcontainers-junit-jupiter")
 	testImplementation("org.testcontainers:testcontainers-postgresql")
+	// 통합 테스트용 Kafka 컨테이너 (이벤트 발행 검증)
+	testImplementation("org.testcontainers:testcontainers-kafka")
 	// product-service 자리에 둘 가짜 HTTP 서버 (Feign 호출 검증)
 	testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.1")
 	testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")

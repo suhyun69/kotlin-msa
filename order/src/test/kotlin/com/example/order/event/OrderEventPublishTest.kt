@@ -1,0 +1,116 @@
+package com.example.order.event
+
+import com.example.order.FakeProductService
+import com.example.order.TestcontainersConfiguration
+import com.example.order.api.CreateOrderRequest
+import com.example.order.api.OrderItemRequest
+import io.kotest.core.spec.style.DescribeSpec
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import org.apache.kafka.clients.consumer.ConsumerConfig
+import org.apache.kafka.clients.consumer.KafkaConsumer
+import org.apache.kafka.common.serialization.StringDeserializer
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
+import org.springframework.context.annotation.Import
+import org.springframework.http.MediaType
+import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.patch
+import org.springframework.test.web.servlet.post
+import org.testcontainers.kafka.KafkaContainer
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.json.JsonMapper
+import java.time.Duration
+import java.util.UUID
+
+/**
+ * 이벤트 발행 통합 테스트: 주문을 결제 완료(PAID)로 바꾸면
+ * 실제 Kafka(Testcontainers)의 ecommerce.orders.paid 토픽에 OrderPaidEvent 가 도착하는지 확인한다.
+ * (shipping 대신 테스트가 KafkaConsumer 로 직접 구독)
+ */
+@Import(TestcontainersConfiguration::class)
+@SpringBootTest
+@AutoConfigureMockMvc
+class OrderEventPublishTest(
+    private val mockMvc: MockMvc,
+    private val jsonMapper: JsonMapper,
+    private val kafka: KafkaContainer,
+) : DescribeSpec({
+
+    beforeEach {
+        FakeProductService.clear()
+        FakeProductService.register(id = 1, name = "키보드", price = 50_000, stockQuantity = 10)
+        FakeProductService.register(id = 2, name = "마우스", price = 20_000, stockQuantity = 10)
+    }
+
+    fun createOrder(): Long {
+        val body = mockMvc.post("/api/v1/orders") {
+            header("X-Member-Id", 7)
+            contentType = MediaType.APPLICATION_JSON
+            content = jsonMapper.writeValueAsString(
+                CreateOrderRequest(
+                    items = listOf(
+                        OrderItemRequest(productId = 1, productName = "키보드", unitPrice = 50_000, quantity = 2),
+                        OrderItemRequest(productId = 2, productName = "마우스", unitPrice = 20_000, quantity = 1),
+                    ),
+                    receiverName = "홍길동",
+                    receiverPhone = "010-1234-5678",
+                    address = "서울시 강남구",
+                ),
+            )
+        }.andReturn().response.contentAsString
+        return jsonMapper.readTree(body)["id"].asLong()
+    }
+
+    fun changeStatus(orderId: Long, status: String) = mockMvc.patch("/api/v1/admin/orders/$orderId/status") {
+        contentType = MediaType.APPLICATION_JSON
+        content = """{"status":"$status"}"""
+    }
+
+    /** 토픽을 처음부터 읽어 orderId 가 일치하는 이벤트를 찾는다 (최대 [timeout]) */
+    fun findEvent(orderId: Long, timeout: Duration = Duration.ofSeconds(15)): List<JsonNode> {
+        val props = mapOf(
+            ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG to kafka.bootstrapServers,
+            ConsumerConfig.GROUP_ID_CONFIG to "test-${UUID.randomUUID()}",
+            ConsumerConfig.AUTO_OFFSET_RESET_CONFIG to "earliest",
+        )
+        KafkaConsumer(props, StringDeserializer(), StringDeserializer()).use { consumer ->
+            consumer.subscribe(listOf("ecommerce.orders.paid"))
+            val found = mutableListOf<JsonNode>()
+            val deadline = System.currentTimeMillis() + timeout.toMillis()
+            while (System.currentTimeMillis() < deadline) {
+                consumer.poll(Duration.ofMillis(500)).forEach { record ->
+                    val event = jsonMapper.readTree(record.value())
+                    if (event["orderId"].asLong() == orderId) found.add(event)
+                }
+                if (found.isNotEmpty()) break
+            }
+            return found
+        }
+    }
+
+    describe("OrderPaidEvent 발행") {
+        it("주문이 PAID 가 되면 ecommerce.orders.paid 토픽에 결제 완료 이벤트가 발행된다") {
+            val orderId = createOrder()
+            changeStatus(orderId, "PAID").andExpect { status { isOk() } }
+
+            val event = findEvent(orderId).firstOrNull().shouldNotBeNull()
+            event["memberId"].asLong() shouldBe 7
+            event["totalAmount"].asLong() shouldBe 120_000
+            event["orderLines"].size() shouldBe 2
+            event["orderLines"][0]["productId"].asLong() shouldBe 1
+            event["orderLines"][0]["quantity"].asInt() shouldBe 2
+            event["receiverName"].asString() shouldBe "홍길동"
+            event["address"].asString() shouldBe "서울시 강남구"
+        }
+
+        it("PAID 가 아닌 상태 변경(취소)이나 실패한 변경(409)은 발행하지 않는다") {
+            val cancelled = createOrder()
+            changeStatus(cancelled, "CANCELLED").andExpect { status { isOk() } }
+            changeStatus(cancelled, "PAID").andExpect { status { isConflict() } } // 롤백 → 커밋 후 발행도 없음
+
+            findEvent(cancelled, timeout = Duration.ofSeconds(3)).shouldBeEmpty()
+        }
+    }
+})
