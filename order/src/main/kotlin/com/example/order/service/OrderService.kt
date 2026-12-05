@@ -82,6 +82,20 @@ class OrderService(
         eventPublisher.publishEvent(OrderStatusChangedEvent.from(order))
     }
 
+    /**
+     * SAGA 보상: 다른 서비스의 실패(재고 차감 실패 등)로 주문을 취소한다. (wikidocs 10.04)
+     * 멱등성: 이미 취소된 주문이면 건너뛴다 (같은 실패 이벤트가 다시 올 수 있음).
+     * 배송이 시작된 주문 등 취소할 수 없으면 IllegalStateException → 재시도 후 DLT (사람이 확인)
+     * @return 이번에 취소했으면 true
+     */
+    fun cancelOrderForSaga(orderId: Long, reason: String): Boolean {
+        val order = orderRepository.findByIdOrNull(orderId) ?: throw notFound(orderId)
+        if (order.status == OrderStatus.CANCELLED) return false
+        order.cancel(reason)
+        eventPublisher.publishEvent(OrderStatusChangedEvent.from(order)) // 읽기 모델(목록)도 취소로
+        return true
+    }
+
     /** 관리자 상태 변경. 결제 완료가 되면 이벤트를 발행한다 */
     fun changeStatus(command: ChangeOrderStatusCommand) {
         val order = orderRepository.findByIdOrNull(command.orderId) ?: throw notFound(command.orderId)

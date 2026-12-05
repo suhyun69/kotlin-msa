@@ -58,8 +58,18 @@ class Order private constructor(
         status = next
     }
 
-    /** 고객 취소: 결제 전(CREATED)·결제 완료(PAID)까지만 가능, 배송이 시작되면 불가 */
-    fun cancel() = changeStatus(OrderStatus.CANCELLED)
+    /** 취소 사유 (SAGA 보상으로 취소된 경우. 고객 취소는 null) */
+    var cancelReason: String? = null
+        protected set
+
+    /**
+     * 취소: 결제 전(CREATED)·결제 완료(PAID)까지만 가능, 배송이 시작되면 불가
+     * @param reason 취소 사유 (SAGA 보상 10.04). 고객 취소는 null
+     */
+    fun cancel(reason: String? = null) {
+        changeStatus(OrderStatus.CANCELLED)
+        cancelReason = reason
+    }
 
     /**
      * 배송지 변경 (wikidocs 09.02). 규칙은 애그리거트가 스스로 지킨다.

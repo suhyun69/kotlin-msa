@@ -42,6 +42,11 @@ class OrderTest : DescribeSpec({
             order().apply { cancel() }.status shouldBe OrderStatus.CANCELLED
         }
 
+        it("취소 사유를 남길 수 있다 (SAGA 보상, 고객 취소는 사유 없음)") {
+            order().apply { cancel("재고가 부족합니다") }.cancelReason shouldBe "재고가 부족합니다"
+            order().apply { cancel() }.cancelReason shouldBe null
+        }
+
         it("결제 완료(PAID)에서도 취소할 수 있다 (환불은 결제 서비스에서)") {
             order().apply {
                 changeStatus(OrderStatus.PAID)

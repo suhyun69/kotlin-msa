@@ -9,6 +9,7 @@ import com.example.payment.domain.PaymentStatus
 import com.example.payment.gateway.PaymentDeclinedException
 import com.example.payment.gateway.PaymentGateway
 import jakarta.persistence.EntityNotFoundException
+import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 
@@ -18,6 +19,8 @@ class PaymentService(
     private val paymentRepository: PaymentRepository,
     private val paymentGateway: PaymentGateway,
 ) {
+    private val log = LoggerFactory.getLogger(javaClass)
+
     /**
      * 결제 요청 → PG 승인. 거절되어도 실패 이력(FAILED)을 남긴다.
      * 같은 주문에 이미 승인된 결제가 있으면 IllegalStateException (→ 409, 중복 결제 방지)
@@ -53,6 +56,29 @@ class PaymentService(
         paymentGateway.cancel(payment.paymentKey!!)
         payment.cancel()
         return payment.toResponse()
+    }
+
+    /**
+     * SAGA 보상: 주문의 승인된 결제를 취소(환불)한다. (wikidocs 10.04)
+     *
+     * 멱등성: 같은 실패 이벤트가 여러 번 와도(최소 한 번 전달) 환불은 한 번만.
+     * - 승인된 결제가 있으면 → PG 취소 + CANCELLED
+     * - 이미 취소된 결제만 있으면 → 이미 환불됨, 건너뜀
+     * - 결제가 아예 없으면 → 결제 완료 뒤에만 오는 이벤트라 이상 상황. 예외 → 재시도 후 DLT 로 남겨 확인
+     */
+    @Transactional
+    fun refundForOrder(orderId: Long) {
+        val payment = paymentRepository.findByOrderIdAndStatus(orderId, PaymentStatus.APPROVED)
+        if (payment == null) {
+            if (paymentRepository.existsByOrderIdAndStatus(orderId, PaymentStatus.CANCELLED)) {
+                log.warn("이미 환불 처리된 주문입니다: {}", orderId)
+                return
+            }
+            throw EntityNotFoundException("환불할 결제를 찾을 수 없습니다: 주문 $orderId")
+        }
+        paymentGateway.cancel(payment.paymentKey!!) // 외부 PG 환불 요청
+        payment.cancel()
+        log.info("Payment refunded successfully for orderId: {}", orderId)
     }
 
     fun getAllPayments(status: PaymentStatus?): List<PaymentResponse> =

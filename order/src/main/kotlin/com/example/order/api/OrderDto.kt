@@ -48,6 +48,7 @@ data class OrderResponse(
     val receiverPhone: String,
     val address: String,
     val orderedAt: LocalDateTime?,
+    val cancelReason: String?, // SAGA 보상으로 취소된 경우의 사유
 )
 
 // 주문 목록 응답 (읽기 모델 OrderSummary 그대로). 항목·배송지는 상세 조회(GET /api/v1/orders/{id})에서
@@ -97,6 +98,7 @@ fun Order.toResponse() = OrderResponse(
     receiverPhone = receiverPhone,
     address = address,
     orderedAt = createdAt,
+    cancelReason = cancelReason,
 )
 
 fun OrderSummary.toResponse() = OrderSummaryResponse(orderId, productName, itemCount, totalAmount, status, orderedAt)
