@@ -26,6 +26,10 @@ spring:
       kafka:
         binder:
           brokers: ${KAFKA_BROKERS:localhost:9094}
+  # --- Spring Kafka (wikidocs 08.04): 비즈니스 이벤트 발행·구독 (order, shipping) ---
+  # Bus(Stream 바인더)와 같은 브로커. 직렬화기 등은 Bus 에 섞이지 않도록 각 서비스 코드에서 설정한다
+  kafka:
+    bootstrap-servers: ${KAFKA_BROKERS:localhost:9094}
   # --- DB 를 쓰는 서비스 공통 (member, product, order, payment, shipping) ---
   # 접속 정보(spring.datasource.*)는 서비스마다 다르므로 {서비스명}.yml 에 둔다
   jpa:

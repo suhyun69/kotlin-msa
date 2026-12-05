@@ -41,10 +41,9 @@ dependencies {
 	implementation("org.springframework.cloud:spring-cloud-starter-config")
 	// Spring Cloud Bus (Kafka): config-service 가 방송한 리프레시 이벤트를 받아 스스로 설정 갱신
 	implementation("org.springframework.cloud:spring-cloud-starter-bus-kafka")
-	// Spring Cloud Stream + Kafka 바인더: 함수(Consumer) 를 Kafka 토픽에 바인딩해 이벤트 구독
-	// (Bus 도 내부적으로 Stream 을 쓰지만, 비즈니스 이벤트용으로 명시적으로 선언)
-	implementation("org.springframework.cloud:spring-cloud-stream")
-	implementation("org.springframework.cloud:spring-cloud-stream-binder-kafka")
+	// Spring Kafka: @KafkaListener 로 주문 이벤트 구독 (wikidocs 08.04, 07.03 의 Stream 함수형 소비자 대체)
+	// Bus 는 여전히 내부적으로 Stream Kafka 바인더를 쓰지만, 비즈니스 이벤트는 Kafka 를 직접 다룬다
+	implementation("org.springframework.boot:spring-boot-starter-kafka")
 	// 코틀린 data class (역)직렬화용 Jackson 모듈 (Boot 4 = Jackson 3)
 	implementation("tools.jackson.module:jackson-module-kotlin")
 	implementation("org.jetbrains.kotlin:kotlin-reflect")

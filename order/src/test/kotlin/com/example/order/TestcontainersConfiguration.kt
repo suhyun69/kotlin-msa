@@ -30,9 +30,12 @@ class TestcontainersConfiguration {
     fun kafkaContainer(): KafkaContainer =
         KafkaContainer(DockerImageName.parse("apache/kafka:4.3.1")) // docker-compose 와 같은 이미지
 
-    /** Stream Kafka 바인더는 spring.kafka.* 가 아닌 자체 속성(config-repo 의 binder.brokers)을 쓰므로 직접 덮어쓴다. */
+    /**
+     * 이벤트용 KafkaTemplate·리스너 팩토리는 KafkaProperties 로 직접 만들므로(@ServiceConnection 은 부트 기본 팩토리에만 적용)
+     * spring.kafka.bootstrap-servers 자체를 컨테이너 주소로 덮어쓴다.
+     */
     @Bean
     fun kafkaProperties(kafka: KafkaContainer) = DynamicPropertyRegistrar { registry ->
-        registry.add("spring.cloud.stream.kafka.binder.brokers") { kafka.bootstrapServers }
+        registry.add("spring.kafka.bootstrap-servers") { kafka.bootstrapServers }
     }
 }

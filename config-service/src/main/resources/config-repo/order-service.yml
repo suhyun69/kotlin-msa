@@ -11,15 +11,9 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5435/order}
     username: ${DB_USERNAME:order}
     password: ${DB_PASSWORD:order}
+  # 이벤트 발행(Spring Kafka, wikidocs 08.04): 토픽·직렬화기·acks 는 코드(event/KafkaProducerConfig.kt),
+  # 브로커 주소(spring.kafka.bootstrap-servers)는 공통 설정(application.yml)
   cloud:
-    # --- Spring Cloud Stream: 이벤트 발행 (wikidocs 07.04) ---
-    # 브로커 주소(spring.cloud.stream.kafka.binder.brokers)는 공통 설정(application.yml)에 있다.
-    # 함수가 아닌 StreamBridge 로 보내므로 function.definition 은 필요 없다.
-    stream:
-      bindings:
-        # 출력 바인딩 이름 (StreamBridge.send 의 첫 번째 인자). 형식: <이름>-out-<인덱스>
-        orderPaidEventProducer-out-0:
-          destination: ecommerce.orders.paid # 발행할 Kafka 토픽 (shipping 이 구독)
     openfeign:
       # Feign 호출을 Spring Cloud Circuit Breaker(Resilience4j)로 감싼다 (책의 feign.circuitbreaker.enabled 는 옛 키)
       circuitbreaker:

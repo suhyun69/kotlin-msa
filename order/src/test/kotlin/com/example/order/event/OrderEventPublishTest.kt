@@ -6,8 +6,11 @@ import com.example.order.api.CreateOrderRequest
 import com.example.order.api.OrderItemRequest
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import org.apache.kafka.clients.admin.AdminClient
+import org.apache.kafka.clients.admin.AdminClientConfig
 import org.apache.kafka.clients.consumer.ConsumerConfig
 import org.apache.kafka.clients.consumer.KafkaConsumer
 import org.apache.kafka.common.serialization.StringDeserializer
@@ -68,8 +71,11 @@ class OrderEventPublishTest(
         content = """{"status":"$status"}"""
     }
 
+    /** 발행된 메시지: Kafka 키 + 헤더 이름 + JSON 값 */
+    data class Received(val key: String?, val headers: List<String>, val event: JsonNode)
+
     /** 토픽을 처음부터 읽어 orderId 가 일치하는 이벤트를 찾는다 (최대 [timeout]) */
-    fun findEvent(orderId: Long, timeout: Duration = Duration.ofSeconds(15)): List<JsonNode> {
+    fun findEvent(orderId: Long, timeout: Duration = Duration.ofSeconds(15)): List<Received> {
         val props = mapOf(
             ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG to kafka.bootstrapServers,
             ConsumerConfig.GROUP_ID_CONFIG to "test-${UUID.randomUUID()}",
@@ -77,12 +83,14 @@ class OrderEventPublishTest(
         )
         KafkaConsumer(props, StringDeserializer(), StringDeserializer()).use { consumer ->
             consumer.subscribe(listOf("ecommerce.orders.paid"))
-            val found = mutableListOf<JsonNode>()
+            val found = mutableListOf<Received>()
             val deadline = System.currentTimeMillis() + timeout.toMillis()
             while (System.currentTimeMillis() < deadline) {
                 consumer.poll(Duration.ofMillis(500)).forEach { record ->
                     val event = jsonMapper.readTree(record.value())
-                    if (event["orderId"].asLong() == orderId) found.add(event)
+                    if (event["orderId"].asLong() == orderId) {
+                        found.add(Received(record.key(), record.headers().map { it.key() }, event))
+                    }
                 }
                 if (found.isNotEmpty()) break
             }
@@ -95,7 +103,12 @@ class OrderEventPublishTest(
             val orderId = createOrder()
             changeStatus(orderId, "PAID").andExpect { status { isOk() } }
 
-            val event = findEvent(orderId).firstOrNull().shouldNotBeNull()
+            val received = findEvent(orderId).firstOrNull().shouldNotBeNull()
+            // 파티셔닝 키 = orderId (같은 주문의 이벤트는 같은 파티션 → 순서 보장)
+            received.key shouldBe orderId.toString()
+            // 발행자 클래스 이름(__TypeId__)을 헤더로 노출하지 않는다 (구독자는 자기 클래스로 받음)
+            received.headers shouldNotContain "__TypeId__"
+            val event = received.event
             event["memberId"].asLong() shouldBe 7
             event["totalAmount"].asLong() shouldBe 120_000
             event["orderLines"].size() shouldBe 2
@@ -103,6 +116,13 @@ class OrderEventPublishTest(
             event["orderLines"][0]["quantity"].asInt() shouldBe 2
             event["receiverName"].asString() shouldBe "홍길동"
             event["address"].asString() shouldBe "서울시 강남구"
+        }
+
+        it("토픽은 발행하는 order 가 파티션 3개로 만든다 (KafkaAdmin + NewTopic)") {
+            AdminClient.create(mapOf(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG to kafka.bootstrapServers)).use { admin ->
+                val topic = admin.describeTopics(listOf(OrderEventPublisher.TOPIC)).allTopicNames().get()[OrderEventPublisher.TOPIC]
+                topic.shouldNotBeNull().partitions().size shouldBe 3
+            }
         }
 
         it("PAID 가 아닌 상태 변경(취소)이나 실패한 변경(409)은 발행하지 않는다") {

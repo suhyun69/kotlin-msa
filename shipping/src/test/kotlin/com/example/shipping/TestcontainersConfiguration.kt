@@ -10,7 +10,7 @@ import org.testcontainers.utility.DockerImageName
 
 /**
  * 테스트 시 PostgreSQL·Kafka 컨테이너를 띄우고 애플리케이션에 연결한다. (Docker 필요)
- * shipping 은 Kafka 토픽을 구독하므로, 기동 시 실제 브로커가 있어야 바인딩이 만들어진다.
+ * shipping 은 Kafka 토픽을 구독하므로, 기동 시 실제 브로커가 있어야 리스너가 동작한다.
  */
 @TestConfiguration(proxyBeanMethods = false)
 class TestcontainersConfiguration {
@@ -24,9 +24,12 @@ class TestcontainersConfiguration {
     fun kafkaContainer(): KafkaContainer =
         KafkaContainer(DockerImageName.parse("apache/kafka:4.3.1")) // docker-compose 와 같은 이미지
 
-    /** Stream Kafka 바인더는 spring.kafka.* 가 아닌 자체 속성(config-repo 의 binder.brokers)을 쓰므로 직접 덮어쓴다. */
+    /**
+     * 이벤트용 KafkaTemplate·리스너 팩토리는 KafkaProperties 로 직접 만들므로(@ServiceConnection 은 부트 기본 팩토리에만 적용)
+     * spring.kafka.bootstrap-servers 자체를 컨테이너 주소로 덮어쓴다.
+     */
     @Bean
     fun kafkaProperties(kafka: KafkaContainer) = DynamicPropertyRegistrar { registry ->
-        registry.add("spring.cloud.stream.kafka.binder.brokers") { kafka.bootstrapServers }
+        registry.add("spring.kafka.bootstrap-servers") { kafka.bootstrapServers }
     }
 }
