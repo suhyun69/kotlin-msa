@@ -39,10 +39,13 @@ class Order private constructor(
     var totalAmount: Long = 0
         protected set
 
-    // 배송지 (배송 서비스가 배송을 만들 때 사용)
-    val receiverName: String = receiverName
-    val receiverPhone: String = receiverPhone
-    val address: String = address
+    // 배송지 (배송 서비스가 배송을 만들 때 사용). 결제 전까지 updateShippingInfo 로만 바꿀 수 있다
+    var receiverName: String = receiverName
+        protected set
+    var receiverPhone: String = receiverPhone
+        protected set
+    var address: String = address
+        protected set
 
     @OneToMany(mappedBy = "order", cascade = [CascadeType.ALL], orphanRemoval = true, fetch = FetchType.LAZY)
     protected val _items: MutableList<OrderItem> = mutableListOf()
@@ -58,12 +61,30 @@ class Order private constructor(
     /** 고객 취소: 결제 전(CREATED)·결제 완료(PAID)까지만 가능, 배송이 시작되면 불가 */
     fun cancel() = changeStatus(OrderStatus.CANCELLED)
 
+    /**
+     * 배송지 변경 (wikidocs 09.02). 규칙은 애그리거트가 스스로 지킨다.
+     * [규칙] 결제 전(CREATED)에만 바꿀 수 있다. 결제 완료(PAID) 시점의 배송지가 이벤트에 실려
+     * shipping 이 배송을 만들기 때문에(07.05), 그 뒤에 바꾸면 주문과 배송의 주소가 달라진다.
+     */
+    fun updateShippingInfo(receiverName: String, receiverPhone: String, address: String) {
+        check(status == OrderStatus.CREATED) { "결제가 완료된 주문은 배송지를 변경할 수 없습니다: 주문 $id ($status)" }
+        validateShippingInfo(receiverName, receiverPhone, address)
+        this.receiverName = receiverName
+        this.receiverPhone = receiverPhone
+        this.address = address
+    }
+
     private fun addItem(productId: Long, productName: String, unitPrice: Long, quantity: Int) {
         _items += OrderItem(this, productId, productName, unitPrice, quantity)
         totalAmount += unitPrice * quantity
     }
 
     companion object {
+        private fun validateShippingInfo(receiverName: String, receiverPhone: String, address: String) =
+            require(receiverName.isNotBlank() && receiverPhone.isNotBlank() && address.isNotBlank()) {
+                "받는 사람, 연락처, 주소는 필수입니다."
+            }
+
         fun create(
             memberId: Long,
             lines: List<OrderLine>,
@@ -73,9 +94,7 @@ class Order private constructor(
         ): Order {
             require(lines.isNotEmpty()) { "주문 항목이 비어 있습니다." }
             require(lines.map { it.productId }.toSet().size == lines.size) { "같은 상품이 중복되었습니다. 수량으로 합쳐 주세요." }
-            require(receiverName.isNotBlank() && receiverPhone.isNotBlank() && address.isNotBlank()) {
-                "받는 사람, 연락처, 주소는 필수입니다."
-            }
+            validateShippingInfo(receiverName, receiverPhone, address)
             return Order(memberId, receiverName, receiverPhone, address).apply {
                 lines.forEach { addItem(it.productId, it.productName, it.unitPrice, it.quantity) }
             }

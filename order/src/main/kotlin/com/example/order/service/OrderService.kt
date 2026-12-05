@@ -1,12 +1,11 @@
 package com.example.order.service
 
-import com.example.order.api.ChangeOrderStatusRequest
-import com.example.order.api.CreateOrderRequest
-import com.example.order.api.OrderResponse
-import com.example.order.api.toLine
-import com.example.order.api.toResponse
 import com.example.order.client.ProductServiceClient
 import com.example.order.client.ProductServiceUnavailableException
+import com.example.order.command.CancelOrderCommand
+import com.example.order.command.ChangeOrderStatusCommand
+import com.example.order.command.CreateOrderCommand
+import com.example.order.command.UpdateShippingInfoCommand
 import com.example.order.domain.Order
 import com.example.order.domain.OrderRepository
 import com.example.order.domain.OrderStatus
@@ -17,8 +16,17 @@ import org.springframework.data.repository.findByIdOrNull
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 
+/**
+ * 주문 Command Handler (wikidocs 09.02, CQRS 의 쓰기 쪽)
+ *
+ * 명령을 받아 ① 애그리거트(Order)를 불러오고 ② 애그리거트의 메서드에 상태 변경을 맡긴다.
+ * 비즈니스 규칙(취소·배송지 변경 가능 여부 등)은 Order 가 지키고, 여기서는 흐름만 조율한다.
+ * 변경은 JPA 변경 감지(dirty checking)로 커밋 시 UPDATE 된다.
+ *
+ * 명령은 결과 데이터를 돌려주지 않는다. (생성만 새 주문 ID) 조회는 OrderQueryService 가 맡는다.
+ */
 @Service
-@Transactional(readOnly = true)
+@Transactional // 명령은 모두 상태를 바꾸므로 클래스 전체에 쓰기 트랜잭션
 class OrderService(
     private val orderRepository: OrderRepository,
     private val productServiceClient: ProductServiceClient, // Feign 클라이언트 주입
@@ -27,61 +35,56 @@ class OrderService(
     /**
      * 주문 생성. 상품마다 product-service 를 호출해 판매 중인지, 재고가 충분한지 확인한다.
      * (재고 차감은 하지 않는다: 여러 서비스에 걸친 처리는 10장 SAGA 에서)
+     * @return 생성된 주문 ID
      */
-    @Transactional
-    fun createOrder(memberId: Long, request: CreateOrderRequest): OrderResponse {
-        request.items.forEach { item ->
+    fun createOrder(command: CreateOrderCommand): Long {
+        command.lines.forEach { line ->
             // 마치 로컬 메서드처럼 호출 (HTTP·URL·서비스 디스커버리는 Feign 이 처리)
-            val product = productServiceClient.getProduct(item.productId)
+            val product = productServiceClient.getProduct(line.productId)
             // 폴백 응답이면 상품 서비스 장애 → 사용자에게 부드러운 안내 (503)
             if (product.unavailable) {
                 throw ProductServiceUnavailableException("일시적인 오류로 주문할 수 없습니다. 잠시 후 다시 시도해주세요.")
             }
             check(product.onSale) { "판매 중인 상품이 아닙니다: ${product.name}" }
-            check(product.stockQuantity >= item.quantity) {
-                "재고가 부족합니다: ${product.name} (재고 ${product.stockQuantity}, 주문 ${item.quantity})"
+            check(product.stockQuantity >= line.quantity) {
+                "재고가 부족합니다: ${product.name} (재고 ${product.stockQuantity}, 주문 ${line.quantity})"
             }
         }
 
         val order = Order.create(
-            memberId = memberId,
-            lines = request.items.map { it.toLine() },
-            receiverName = request.receiverName,
-            receiverPhone = request.receiverPhone,
-            address = request.address,
+            memberId = command.memberId,
+            lines = command.lines,
+            receiverName = command.receiverName,
+            receiverPhone = command.receiverPhone,
+            address = command.address,
         )
-        return orderRepository.save(order).toResponse()
+        return orderRepository.save(order).id!!
     }
 
-    fun getMyOrders(memberId: Long): List<OrderResponse> =
-        orderRepository.findAllByMemberIdOrderByIdDesc(memberId).map { it.toResponse() }
+    /** 배송지 변경 (결제 전에만 가능: Order.updateShippingInfo 의 규칙) */
+    fun updateShippingInfo(command: UpdateShippingInfoCommand) {
+        val order = findMyOrder(command.memberId, command.orderId)
+        order.updateShippingInfo(command.receiverName, command.receiverPhone, command.address)
+    }
 
-    fun getMyOrder(memberId: Long, orderId: Long): OrderResponse = findMyOrder(memberId, orderId).toResponse()
+    /** 고객 주문 취소 (배송 시작 전까지만 가능: Order.cancel 의 규칙) */
+    fun cancelOrder(command: CancelOrderCommand) {
+        findMyOrder(command.memberId, command.orderId).cancel()
+    }
 
-    @Transactional
-    fun cancelMyOrder(memberId: Long, orderId: Long): OrderResponse =
-        findMyOrder(memberId, orderId).apply { cancel() }.toResponse()
-
-    // --- 관리자 ---
-
-    fun getAllOrders(status: OrderStatus?): List<OrderResponse> =
-        (if (status == null) orderRepository.findAllByOrderByIdDesc() else orderRepository.findAllByStatusOrderByIdDesc(status))
-            .map { it.toResponse() }
-
-    @Transactional
-    fun changeStatus(orderId: Long, request: ChangeOrderStatusRequest): OrderResponse {
-        val order = orderRepository.findByIdOrNull(orderId)
-            ?: throw EntityNotFoundException("해당 ID의 주문을 찾을 수 없습니다: $orderId")
-        order.changeStatus(request.status)
+    /** 관리자 상태 변경. 결제 완료가 되면 이벤트를 발행한다 */
+    fun changeStatus(command: ChangeOrderStatusCommand) {
+        val order = orderRepository.findByIdOrNull(command.orderId) ?: throw notFound(command.orderId)
+        order.changeStatus(command.status)
         // 결제 완료 → 이벤트 발행 (실제 Kafka 전송은 커밋 후 OrderEventPublisher 가 수행)
-        if (request.status == OrderStatus.PAID) {
+        if (command.status == OrderStatus.PAID) {
             eventPublisher.publishEvent(OrderPaidEvent.from(order))
         }
-        return order.toResponse()
     }
 
     /** 다른 회원의 주문은 존재 여부도 드러내지 않도록 404 로 처리 */
     private fun findMyOrder(memberId: Long, orderId: Long): Order =
-        orderRepository.findByIdAndMemberId(orderId, memberId)
-            ?: throw EntityNotFoundException("해당 ID의 주문을 찾을 수 없습니다: $orderId")
+        orderRepository.findByIdAndMemberId(orderId, memberId) ?: throw notFound(orderId)
 }
+
+internal fun notFound(orderId: Long) = EntityNotFoundException("해당 ID의 주문을 찾을 수 없습니다: $orderId")

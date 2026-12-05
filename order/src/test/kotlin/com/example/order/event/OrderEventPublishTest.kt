@@ -101,7 +101,7 @@ class OrderEventPublishTest(
     describe("OrderPaidEvent 발행") {
         it("주문이 PAID 가 되면 ecommerce.orders.paid 토픽에 결제 완료 이벤트가 발행된다") {
             val orderId = createOrder()
-            changeStatus(orderId, "PAID").andExpect { status { isOk() } }
+            changeStatus(orderId, "PAID").andExpect { status { isNoContent() } }
 
             val received = findEvent(orderId).firstOrNull().shouldNotBeNull()
             // 파티셔닝 키 = orderId (같은 주문의 이벤트는 같은 파티션 → 순서 보장)
@@ -125,9 +125,23 @@ class OrderEventPublishTest(
             }
         }
 
+        it("결제 전에 배송지를 바꾸면 이벤트에는 바뀐 배송지가 실린다 (shipping 이 그 주소로 배송 생성)") {
+            val orderId = createOrder()
+            mockMvc.patch("/api/v1/orders/$orderId/shipping-info") {
+                header("X-Member-Id", 7)
+                contentType = MediaType.APPLICATION_JSON
+                content = """{"receiverName":"김철수","receiverPhone":"010-9999-8888","address":"부산시 해운대구"}"""
+            }.andExpect { status { isNoContent() } }
+            changeStatus(orderId, "PAID").andExpect { status { isNoContent() } }
+
+            val event = findEvent(orderId).firstOrNull().shouldNotBeNull().event
+            event["receiverName"].asString() shouldBe "김철수"
+            event["address"].asString() shouldBe "부산시 해운대구"
+        }
+
         it("PAID 가 아닌 상태 변경(취소)이나 실패한 변경(409)은 발행하지 않는다") {
             val cancelled = createOrder()
-            changeStatus(cancelled, "CANCELLED").andExpect { status { isOk() } }
+            changeStatus(cancelled, "CANCELLED").andExpect { status { isNoContent() } }
             changeStatus(cancelled, "PAID").andExpect { status { isConflict() } } // 롤백 → 커밋 후 발행도 없음
 
             findEvent(cancelled, timeout = Duration.ofSeconds(3)).shouldBeEmpty()

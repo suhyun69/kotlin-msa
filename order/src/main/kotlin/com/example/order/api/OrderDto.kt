@@ -1,5 +1,9 @@
 package com.example.order.api
 
+import com.example.order.command.CancelOrderCommand
+import com.example.order.command.ChangeOrderStatusCommand
+import com.example.order.command.CreateOrderCommand
+import com.example.order.command.UpdateShippingInfoCommand
 import com.example.order.domain.Order
 import com.example.order.domain.OrderItem
 import com.example.order.domain.OrderLine
@@ -23,6 +27,16 @@ data class OrderItemRequest(
 
 data class ChangeOrderStatusRequest(val status: OrderStatus)
 
+// 배송지 변경 요청 (결제 전에만 가능)
+data class UpdateShippingInfoRequest(
+    val receiverName: String,
+    val receiverPhone: String,
+    val address: String,
+)
+
+// 주문 생성 응답: 명령은 결과 데이터 대신 새 주문 ID 만 돌려준다 (상세는 GET /api/v1/orders/{id})
+data class CreateOrderResponse(val id: Long)
+
 data class OrderResponse(
     val id: Long,
     val memberId: Long,
@@ -44,6 +58,23 @@ data class OrderItemResponse(
 )
 
 fun OrderItemRequest.toLine() = OrderLine(productId, productName, unitPrice, quantity)
+
+// --- HTTP 요청 → 명령 (요청자 정보는 헤더·경로에서 받아 합친다) ---
+
+fun CreateOrderRequest.toCommand(memberId: Long) = CreateOrderCommand(
+    memberId = memberId,
+    lines = items.map { it.toLine() },
+    receiverName = receiverName,
+    receiverPhone = receiverPhone,
+    address = address,
+)
+
+fun UpdateShippingInfoRequest.toCommand(orderId: Long, memberId: Long) =
+    UpdateShippingInfoCommand(orderId, memberId, receiverName, receiverPhone, address)
+
+fun ChangeOrderStatusRequest.toCommand(orderId: Long) = ChangeOrderStatusCommand(orderId, status)
+
+fun cancelOrderCommand(orderId: Long, memberId: Long) = CancelOrderCommand(orderId, memberId)
 
 fun Order.toResponse() = OrderResponse(
     id = id!!,

@@ -11,7 +11,7 @@
 | gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 05절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시, 프로파일) |
 | member | [`member/`](member) | 회원 API | 05장 05절 (역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
 | product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 독립 서비스 (연동은 06·07장) |
-| order | [`order/`](order) | 주문 API (주문 생성·취소, 상태 전이) | 08장 04절 (Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 결제 완료 이벤트 발행: Spring Kafka `KafkaTemplate`) |
+| order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 09장 02절 (CQRS 명령 모델, Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 결제 완료 이벤트 발행: Spring Kafka `KafkaTemplate`) |
 | payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 독립 서비스 (연동은 06·07장) |
 | shipping | [`shipping/`](shipping) | 배송 API (발송·배송 완료·추적) + 결제 완료 이벤트로 배송 자동 생성 | 08장 04절 (`@KafkaListener` 구독, 멱등성, 재시도·DLT) |
 | config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) + 설정 변경 감지·Bus 방송, 프로파일별 설정 | 05장 05절 |
@@ -154,6 +154,8 @@ kotlin-msa/
 | [07.05](https://wikidocs.net/298453) | 이벤트 구독: 결제 완료 이벤트로 배송 시작, 멱등성, 재시도·DLQ | shipping, config-service |
 | 08.01~08.03 | Kafka 아키텍처(토픽·파티션·오프셋), 프로듀서 ACK·전송 보장, 컨슈머 그룹·리밸런싱 | 개념 절 (08.04에 반영) |
 | [08.04](https://wikidocs.net/298457) | Spring Kafka로 이벤트 파이프라인 재구성: `KafkaTemplate`(파티셔닝 키) + `@KafkaListener` (07장 Stream 코드 교체) | order, shipping, config-service |
+| 09.01 | CQRS 패턴의 이해 | 개념 절 |
+| [09.02](https://wikidocs.net/298498) | Command 모델: 명령 객체 + 애그리거트 메서드 + Command Handler, 배송지 변경 API | order |
 
 ## 빠른 시작
 
@@ -299,6 +301,11 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | DLQ (07.05) | 기본으로 동작한다고 설명 | `enable-dlq: true` 명시 (재시도 `max-attempts: 3`, 1초→2초 백오프) | Kafka 바인더는 DLQ가 기본으로 꺼져 있어, 실패 메시지가 로그만 남고 건너뛰어짐. 08.04에서 Spring Kafka 에러 핸들러로 교체 |
 | 재시도 횟수 | "3번 더" | 총 3번 (첫 시도 포함) | 07.05: 바인더의 `max-attempts`는 첫 시도 포함. 08.04: `ExponentialBackOffWithMaxRetries(2)` = 재시도 2번 |
 | 수동 배송 생성 | - | 관리자 `POST /api/v1/admin/shipments`는 그대로 둠 | 이벤트를 놓쳤을 때의 복구 수단. 이미 있으면 409, 이벤트는 멱등하게 건너뜀 |
+| 명령 객체 (09.02) | `CreateOrderCommand(memberId, productId, quantity, shippingAddress)` (상품 1개) | 주문 항목 목록 + 받는 사람·연락처·주소, 변경·취소 명령에도 `memberId` | 이 프로젝트의 주문은 여러 상품. 내 주문인지 핸들러가 확인 (책의 취소 명령은 누구 주문이든 취소 가능) |
+| 상태 이름·변경 가능 시점 | `PENDING`에서만 배송지 변경·취소 | 배송지 변경은 `CREATED`에서만, 취소는 `CREATED`·`PAID`에서 (기존 규칙 유지) | `PAID` 시점의 배송지가 이벤트로 shipping에 전달되므로(07.05), 그 뒤 바꾸면 주문·배송 주소가 어긋남 |
+| 배송지 변경 범위 | 주소만 (`newAddress`) | 받는 사람·연락처·주소를 통째로 | 배송지 = 세 값의 묶음 |
+| 명령 응답 | 생성: 201 + `Location`, 빈 본문 / 변경·취소: 200 빈 본문 | 생성: 201 + `Location` + `{"id": N}` / 변경·취소·관리자 상태 변경: 204 | 명령은 결과 데이터를 돌려주지 않되, 클라이언트가 헤더를 파싱하지 않아도 되게 ID만. 본문이 없으면 204가 정확 |
+| 조회 위치 | 다음 절(09.03)에서 | 명령(`OrderService`)과 조회(`OrderQueryService`)를 지금 클래스부터 분리. 조회는 아직 쓰기 모델을 그대로 읽음 | 09.03에서 조회 쪽만 바꾸면 되도록 |
 | 이벤트 클래스 위치 | 공통 모듈 또는 각 서비스 | 구독하는 서비스(`shipping/event/OrderPaidEvent`)에 필요한 필드만 정의 | 서비스 간 공유 라이브러리 결합을 피함 (JSON으로 주고받음) |
 | DB 공통 설정 | 서비스마다 반복 | JPA·Flyway 설정은 `application.yml`, prod DB 접속 정보(`${DB_URL}` 등)는 `application-prod.yml`에 한 번만 | DB를 쓰는 서비스가 5개로 늘어 중복 제거 |
 
@@ -649,15 +656,38 @@ member와 같은 구조(독립 Gradle 프로젝트, `api`/`service`/`domain` 패
 
 | Method | Path | 설명 | 인증 |
 |---|---|---|---|
-| POST | `/api/v1/orders` | 주문 생성 (상품 ID·상품명·단가·수량, 받는 사람·주소) → `CREATED`, 총액 계산 (201) | `USER` |
+| POST | `/api/v1/orders` | 주문 생성 (상품 ID·상품명·단가·수량, 받는 사람·주소) → `CREATED`, 총액 계산. 응답: 201 + `Location` + `{"id": N}` | `USER` |
+| PATCH | `/api/v1/orders/{orderId}/shipping-info` | 배송지 변경 (받는 사람·연락처·주소, `CREATED`만) → 204 | `USER` |
+| POST | `/api/v1/orders/{orderId}/cancel` | 주문 취소 (`CREATED`·`PAID`만) → 204 | `USER` |
 | GET | `/api/v1/orders` | 내 주문 목록 (최신순) | `USER` |
 | GET | `/api/v1/orders/{orderId}` | 내 주문 상세 | `USER` |
-| POST | `/api/v1/orders/{orderId}/cancel` | 주문 취소 (`CREATED`·`PAID`만) | `USER` |
 | GET | `/api/v1/admin/orders?status=` | 전체 주문 (상태 필터) | `ADMIN` |
-| PATCH | `/api/v1/admin/orders/{orderId}/status` | 상태 변경 | `ADMIN` |
+| PATCH | `/api/v1/admin/orders/{orderId}/status` | 상태 변경 → 204 | `ADMIN` |
 
 상태 전이: `CREATED → PAID → SHIPPING → DELIVERED`, 취소는 `CREATED`·`PAID`에서만 (`→ CANCELLED`). 그 외 전이는 409.
 상품명·단가는 주문 시점의 스냅샷으로 저장합니다. (지금은 클라이언트 값을 그대로 저장)
+
+#### 명령(Command) 모델 (CQRS, 09.02)
+
+상태를 바꾸는 요청(쓰기)과 조회(읽기)를 나눕니다. 쓰기 쪽은 이렇게 흐릅니다.
+
+```
+OrderController ─(HTTP 요청 + X-Member-Id → 명령)─▶ OrderService (Command Handler, @Transactional)
+    ─▶ ① 애그리거트 조회 (내 주문인지 확인, 아니면 404)  ② 애그리거트 메서드 호출 ─▶ Order (규칙 검사·상태 변경)
+    ─▶ 커밋 시 JPA 변경 감지로 UPDATE
+조회: OrderController ─▶ OrderQueryService (readOnly) ─▶ OrderResponse   (09.03에서 조회 전용 모델로)
+```
+
+| 명령 (`command/OrderCommands.kt`) | 애그리거트 메서드 | 규칙 (위반 시) |
+|---|---|---|
+| `CreateOrderCommand` | `Order.create` | 항목·배송지 필수, 상품 중복 불가 (400). 상품 판매 중·재고 확인 (409) |
+| `UpdateShippingInfoCommand` | `Order.updateShippingInfo` | 결제 전(`CREATED`)에만 (409), 빈 값 불가 (400) |
+| `CancelOrderCommand` | `Order.cancel` | 배송 시작 전(`CREATED`·`PAID`)에만 (409) |
+| `ChangeOrderStatusCommand` | `Order.changeStatus` | 허용된 전이만 (409). `PAID`가 되면 결제 완료 이벤트 |
+
+- 명령은 결과 데이터를 돌려주지 않습니다. 생성만 새 주문 ID를 주고, 내용은 `GET`으로 조회합니다.
+- 서비스는 흐름만 조율하고 규칙은 `Order`가 지킵니다. 그래서 규칙은 스프링 없이 `OrderTest`로 검증합니다.
+- 명령 객체는 HTTP 요청 DTO와 분리되어 있어 서비스가 웹 계층(`api` 패키지)에 의존하지 않습니다. (요청 → 명령 변환은 `OrderDto.kt`의 `toCommand`)
 
 #### 결제 완료 이벤트 발행 (KafkaTemplate, 07.04 → 08.04)
 
@@ -850,6 +880,9 @@ curl -G $G/api/v1/products --data-urlencode 'keyword=키보드'          # 토�
 # (TOKEN: 일반 회원 토큰, 위 인증·인가 흐름 참고)
 curl -X POST $G/api/v1/orders -H "$J" -H "Authorization: Bearer $TOKEN" \
   -d '{"items":[{"productId":1,"productName":"기계식 키보드","unitPrice":89000,"quantity":2}],"receiverName":"홍길동","receiverPhone":"010-1234-5678","address":"서울"}'
+# → 201, Location: /api/v1/orders/1, {"id":1}
+curl -X PATCH $G/api/v1/orders/1/shipping-info -H "$J" -H "Authorization: Bearer $TOKEN" \
+  -d '{"receiverName":"홍길동","receiverPhone":"010-1234-5678","address":"부산"}'      # 204 (결제 전에만)
 curl -X POST $G/api/v1/payments -H "$J" -H "Authorization: Bearer $TOKEN" -d '{"orderId":1,"amount":178000,"method":"CARD"}'
 curl -X PATCH $G/api/v1/admin/orders/1/status -H "$J" -H "Authorization: Bearer $ADMIN" -d '{"status":"PAID"}'
 # → 결제 완료 이벤트로 배송이 자동 생성됨 (READY)
@@ -870,6 +903,6 @@ cd order && ./gradlew bootRun     # DB 기본 주소: localhost:5435/order (conf
 | 서비스 | DB (호스트 포트) | 마이그레이션 | 테스트 |
 |---|---|---|---|
 | product | `product` (5434) | V1 `products` | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404) |
-| order | `order` (5435) | V1 `orders`, `order_items` | `OrderTest`(생성 검증·상태 전이), `OrderControllerTest`(생성·내 주문·취소·관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 취소·실패한 변경은 미발행), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
+| order | `order` (5435) | V1 `orders`, `order_items` | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
 | payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제) |
 | shipping | `shipping` (5437) | V1 `shipments` (주문 ID 유니크) | `ShipmentTest`(상태 전이), `ShipmentControllerTest`(생성·중복 409·발송·완료·고객 추적), `ShippingEventConsumerTest`(Testcontainers Kafka에 일반 `KafkaProducer`로 키 + JSON 발행 → 배송 `READY` 생성, 중복 이벤트는 하나만, 처리 실패는 3번 시도 후 DLT(실패 원인 헤더)·다음 메시지 정상 처리, 깨진 JSON은 원본 그대로 DLT) |

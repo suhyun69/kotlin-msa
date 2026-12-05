@@ -4,6 +4,7 @@ import com.example.order.FakeProductService
 import com.example.order.TestcontainersConfiguration
 import com.example.order.domain.OrderRepository
 import io.kotest.core.spec.style.DescribeSpec
+import io.kotest.matchers.shouldBe
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
 import org.springframework.context.annotation.Import
@@ -51,6 +52,12 @@ class OrderControllerTest(
         return jsonMapper.readTree(body)["id"].asLong()
     }
 
+    fun getStatus(memberId: Long, orderId: Long): String {
+        val body = mockMvc.get("/api/v1/orders/$orderId") { header("X-Member-Id", memberId) }
+            .andReturn().response.contentAsString
+        return jsonMapper.readTree(body)["status"].asString()
+    }
+
     fun changeStatus(orderId: Long, status: String) =
         mockMvc.patch("/api/v1/admin/orders/$orderId/status") {
             contentType = MediaType.APPLICATION_JSON
@@ -58,13 +65,19 @@ class OrderControllerTest(
         }
 
     describe("주문 생성 (POST /api/v1/orders)") {
-        it("총액을 계산해 결제 대기(CREATED) 상태로 생성한다") {
-            mockMvc.post("/api/v1/orders") {
+        it("명령 응답은 새 주문 ID 와 Location 만 (201), 내용은 조회 API 로 확인한다") {
+            val body = mockMvc.post("/api/v1/orders") {
                 header("X-Member-Id", 7)
                 contentType = MediaType.APPLICATION_JSON
                 content = jsonMapper.writeValueAsString(request)
             }.andExpect {
                 status { isCreated() }
+                jsonPath("$.status") { doesNotExist() } // 주문 내용은 싣지 않는다
+            }.andReturn().response
+            val id = jsonMapper.readTree(body.contentAsString)["id"].asLong()
+            body.getHeader("Location") shouldBe "/api/v1/orders/$id"
+
+            mockMvc.get("/api/v1/orders/$id") { header("X-Member-Id", 7) }.andExpect {
                 jsonPath("$.memberId") { value(7) }
                 jsonPath("$.status") { value("CREATED") }
                 jsonPath("$.totalAmount") { value(120_000) }
@@ -143,10 +156,18 @@ class OrderControllerTest(
     }
 
     describe("주문 취소 (POST /api/v1/orders/{id}/cancel)") {
-        it("결제 대기 주문은 취소된다") {
+        it("결제 대기 주문은 취소된다 (204)") {
             val id = createOrder(memberId = 1)
             mockMvc.post("/api/v1/orders/$id/cancel") { header("X-Member-Id", 1) }
-                .andExpect { jsonPath("$.status") { value("CANCELLED") } }
+                .andExpect { status { isNoContent() } }
+            getStatus(memberId = 1, orderId = id) shouldBe "CANCELLED"
+        }
+
+        it("다른 회원의 주문은 취소할 수 없다 (404)") {
+            val others = createOrder(memberId = 2)
+            mockMvc.post("/api/v1/orders/$others/cancel") { header("X-Member-Id", 1) }
+                .andExpect { status { isNotFound() } }
+            getStatus(memberId = 2, orderId = others) shouldBe "CREATED"
         }
 
         it("배송 중인 주문은 409") {
@@ -159,10 +180,45 @@ class OrderControllerTest(
         }
     }
 
-    describe("관리자 (/api/v1/admin/orders)") {
-        it("상태 전이: CREATED → PAID 는 200, PAID → DELIVERED(건너뛰기)는 409") {
+    describe("배송지 변경 (PATCH /api/v1/orders/{id}/shipping-info)") {
+        fun updateShippingInfo(memberId: Long, orderId: Long, address: String = "부산시 해운대구") =
+            mockMvc.patch("/api/v1/orders/$orderId/shipping-info") {
+                header("X-Member-Id", memberId)
+                contentType = MediaType.APPLICATION_JSON
+                content = jsonMapper.writeValueAsString(
+                    UpdateShippingInfoRequest(receiverName = "김철수", receiverPhone = "010-9999-8888", address = address),
+                )
+            }
+
+        it("결제 대기 주문은 배송지를 바꿀 수 있다 (204)") {
             val id = createOrder(memberId = 1)
-            changeStatus(id, "PAID").andExpect { jsonPath("$.status") { value("PAID") } }
+            updateShippingInfo(memberId = 1, orderId = id).andExpect { status { isNoContent() } }
+
+            mockMvc.get("/api/v1/orders/$id") { header("X-Member-Id", 1) }.andExpect {
+                jsonPath("$.receiverName") { value("김철수") }
+                jsonPath("$.receiverPhone") { value("010-9999-8888") }
+                jsonPath("$.address") { value("부산시 해운대구") }
+            }
+        }
+
+        it("결제가 완료된 주문은 409 (배송이 이미 이전 주소로 만들어졌을 수 있음)") {
+            val id = createOrder(memberId = 1)
+            changeStatus(id, "PAID")
+            updateShippingInfo(memberId = 1, orderId = id).andExpect { status { isConflict() } }
+        }
+
+        it("빈 주소는 400, 다른 회원의 주문은 404") {
+            val id = createOrder(memberId = 1)
+            updateShippingInfo(memberId = 1, orderId = id, address = " ").andExpect { status { isBadRequest() } }
+            updateShippingInfo(memberId = 2, orderId = id).andExpect { status { isNotFound() } }
+        }
+    }
+
+    describe("관리자 (/api/v1/admin/orders)") {
+        it("상태 전이: CREATED → PAID 는 204, PAID → DELIVERED(건너뛰기)는 409") {
+            val id = createOrder(memberId = 1)
+            changeStatus(id, "PAID").andExpect { status { isNoContent() } }
+            getStatus(memberId = 1, orderId = id) shouldBe "PAID"
             changeStatus(id, "DELIVERED").andExpect { status { isConflict() } }
         }
 

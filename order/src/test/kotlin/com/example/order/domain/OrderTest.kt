@@ -66,4 +66,28 @@ class OrderTest : DescribeSpec({
             shouldThrow<IllegalStateException> { o.changeStatus(OrderStatus.PAID) }
         }
     }
+
+    describe("배송지 변경 (09.02)") {
+        it("결제 대기(CREATED)에서는 받는 사람·연락처·주소를 바꾼다") {
+            val o = order().apply { updateShippingInfo("김철수", "010-9999-8888", "부산시") }
+            o.receiverName shouldBe "김철수"
+            o.receiverPhone shouldBe "010-9999-8888"
+            o.address shouldBe "부산시"
+        }
+
+        it("결제 완료(PAID) 이후에는 바꿀 수 없다 → IllegalStateException") {
+            val o = order().apply { changeStatus(OrderStatus.PAID) }
+            shouldThrow<IllegalStateException> { o.updateShippingInfo("김철수", "010", "부산시") }
+            o.address shouldBe "서울시"
+        }
+
+        it("취소된 주문도 바꿀 수 없다") {
+            val o = order().apply { cancel() }
+            shouldThrow<IllegalStateException> { o.updateShippingInfo("김철수", "010", "부산시") }
+        }
+
+        it("빈 값으로는 바꿀 수 없다 → IllegalArgumentException") {
+            shouldThrow<IllegalArgumentException> { order().updateShippingInfo("김철수", "010", " ") }
+        }
+    }
 })
