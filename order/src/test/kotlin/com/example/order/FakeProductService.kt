@@ -20,6 +20,12 @@ object FakeProductService {
     @Volatile
     var failing = false
 
+    /** 다음 요청들에 차례로 돌려줄 오류 상태 코드 (일시적 장애 흉내: 비면 정상 응답) */
+    private val nextFailures = java.util.concurrent.ConcurrentLinkedQueue<Int>()
+
+    /** 다음 [times] 번의 요청에 [status] 로 응답 */
+    fun failNext(status: Int, times: Int = 1) = repeat(times) { nextFailures.add(status) }
+
     /** 실제로 도착한 요청 수 (서킷 OPEN 시 요청이 오지 않는지 확인용) */
     val hits = AtomicInteger()
 
@@ -28,6 +34,7 @@ object FakeProductService {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 hits.incrementAndGet()
                 if (failing) return MockResponse.Builder().code(500).build()
+                nextFailures.poll()?.let { return MockResponse.Builder().code(it).build() }
                 val id = request.url.encodedPath.removePrefix("/api/v1/products/").toLongOrNull()
                 val body = id?.let { products[it] } ?: return MockResponse.Builder().code(404).build()
                 return MockResponse.Builder()
@@ -53,6 +60,7 @@ object FakeProductService {
     fun clear() {
         products.clear()
         failing = false
+        nextFailures.clear()
         hits.set(0)
     }
 }

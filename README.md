@@ -11,7 +11,7 @@
 | gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 05절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시, 프로파일) |
 | member | [`member/`](member) | 회원 API | 05장 05절 (역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
 | product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 독립 서비스 (연동은 06·07장) |
-| order | [`order/`](order) | 주문 API (주문 생성·취소, 상태 전이) | 06장 04절 (OpenFeign으로 product 조회: 판매 상태·재고 확인, Resilience4j 서킷 브레이커) |
+| order | [`order/`](order) | 주문 API (주문 생성·취소, 상태 전이) | 06장 05절 (OpenFeign으로 product 조회: 판매 상태·재고 확인, 재시도·서킷 브레이커·폴백) |
 | payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 독립 서비스 (연동은 06·07장) |
 | shipping | [`shipping/`](shipping) | 배송 API (발송·배송 완료·추적) | 독립 서비스 (연동은 06·07장) |
 | config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) + 설정 변경 감지·Bus 방송, 프로파일별 설정 | 05장 05절 |
@@ -27,7 +27,7 @@
 클라이언트 ──▶ gateway :8080 ──┬─(/api/v1/members/**)───▶ member   :8081 ──▶ member-db   :5433
                                ├─(/api/v1/products/**)──▶ product  :8082 ──▶ product-db  :5434
                                ├─(/api/v1/orders/**)────▶ order    :8083 ──▶ order-db    :5435
-                               │                            └─ Feign + 서킷 브레이커 (lb://product-service, 게이트웨이 거치지 않음) ─▶ product
+                               │                            └─ Feign + 재시도·서킷 브레이커·폴백 (lb://product-service, 게이트웨이 거치지 않음) ─▶ product
                                ├─(/api/v1/payments/**)──▶ payment  :8084 ──▶ payment-db  :5436
                                └─(/api/v1/shipments/**)─▶ shipping :8085 ──▶ shipping-db :5437
                                  (관리자 API /api/v1/admin/{members|products|orders|payments|shipments}/** 도 같은 서비스로)
@@ -144,6 +144,7 @@ kotlin-msa/
 | [06.02](https://wikidocs.net/298446) | Feign으로 주문 서비스가 상품 정보 조회 | 06.01과 본문 동일 (반영 완료) |
 | 06.03 | 장애 전파(Cascading Failure)와 서비스 격리의 필요성 | 개념 절 (06.01에서 확인한 504 문제) |
 | [06.04](https://wikidocs.net/298445) | Resilience4j 서킷 브레이커: 장애 감지·격리 | order, config-service |
+| [06.05](https://wikidocs.net/298444) | 재시도(Retry)와 폴백(Fallback) | order, config-service |
 
 ## 빠른 시작
 
@@ -263,8 +264,13 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 서킷 이름 | Feign `name`(`product-service`)과 자동으로 일치한다고 설명 | `CircuitBreakerNameResolver` 빈으로 Feign `name`을 쓰게 지정 | 기본 이름은 메서드 단위(`ProductServiceClient#getProduct(Long)`)라 `instances.product-service` 설정이 적용되지 않음 |
 | 실패로 볼 예외 | 모든 예외 (예시로 `ignore-exceptions` 주석) | 4xx(`FeignException$FeignClientException`)는 무시 | 없는 상품(404)이 많다고 서킷이 열리면 안 됨 |
 | `minimum-number-of-calls` | 생략 (기본 100) | 10 명시 | 몇 번 호출된 뒤 판단하는지 설정에서 드러나게 |
-| 타임아웃 | 언급 없음 | Feign 연결 1초·읽기 2초, TimeLimiter 3초 | Spring Cloud Circuit Breaker는 TimeLimiter(기본 1초)도 함께 걸고, Feign 기본 타임아웃(10초·60초)은 게이트웨이(5초)보다 길다 |
-| OPEN 시 응답 | 예외 (`CallNotPermittedException`) | 503 + 안내 메시지 (`ProductServiceUnavailableException`) | 500보다 의미가 정확함. 폴백은 06.05 |
+| 타임아웃 | 언급 없음 | Feign 연결 1초·읽기 2초, TimeLimiter 4초 (06.05에서 3초 → 4초) | Spring Cloud Circuit Breaker는 TimeLimiter(기본 1초)도 함께 걸고, Feign 기본 타임아웃(10초·60초)은 게이트웨이(5초)보다 길다 |
+| 장애 시 응답 | 06.04: 예외 / 06.05: 폴백 응답으로 "부드러운 메시지" | 폴백 응답을 받으면 503 + "일시적인 오류로 주문할 수 없습니다. 잠시 후 다시 시도해주세요." | 책의 시나리오대로 하되, 500 대신 의미가 맞는 503 |
+| 재시도 적용 방식 | `resilience4j.retry.instances.product-service` 설정만 추가 | 같은 설정 + `RetryCapability`(Feign `Client` 래퍼)가 이 설정으로 재시도 | Spring Cloud Circuit Breaker는 Retry를 적용하지 않아 설정만으로는 아무 일도 안 일어남. 폴백이 있으면 예외가 밖으로 나오지 않아 서킷 바깥 재시도도 불가 → 서킷 안쪽 HTTP 호출 단계에서 재시도 |
+| 재시도 대상 | `FeignException$ServiceUnavailable`, `TimeoutException` | `IOException`(연결 실패·읽기 타임아웃), 502/503/504 응답(`RetryableStatusException`), **GET만** | Client 단계에서는 Feign 예외가 아니라 IO 예외·상태 코드로 보임. 500은 버그라 제외, POST는 중복 위험 (게이트웨이 04.05와 같은 기준) |
+| 폴백 구현 | `fallback` (고정 클래스) | `fallbackFactory` | 실패 원인을 알아야 없는 상품(404)을 '장애'로 덮지 않고 400으로 돌려줄 수 있음 |
+| 폴백 응답 표시 | `price = -1` 등 특수값 | `status = "UNAVAILABLE"` + `unavailable` 속성 | 의미가 드러나는 표시. `OrderService`는 이 값만 확인 |
+| TimeLimiter | - | 3초 → 4초 | 재시도(연결 1초 × 3 + 대기)를 포함한 호출 전체의 상한. 게이트웨이(5초)보다 짧게 |
 | 서킷 상태 확인 | - | dev에서 `/actuator/circuitbreakers`, `/actuator/circuitbreakerevents` 노출 (health에는 넣지 않음) | health에 넣으면 서킷 OPEN 시 order까지 DOWN → Consul이 order를 빼 버림 |
 | LoadBalancer 의존성 | 언급 없음 | `spring-cloud-starter-loadbalancer` 명시 | `@FeignClient(name=...)`를 서비스 이름으로 찾으려면 필요 |
 | DB 공통 설정 | 서비스마다 반복 | JPA·Flyway 설정은 `application.yml`, prod DB 접속 정보(`${DB_URL}` 등)는 `application-prod.yml`에 한 번만 | DB를 쓰는 서비스가 5개로 늘어 중복 제거 |
@@ -585,7 +591,7 @@ Swagger UI에서는 로그인 API로 받은 `accessToken`을 우측 상단 **Aut
 ## 이커머스 서비스 (product · order · payment · shipping)
 
 member와 같은 구조(독립 Gradle 프로젝트, `api`/`service`/`domain` 패키지, PostgreSQL + Flyway, Kotest + Testcontainers)로 만든 네 서비스입니다.
-다른 서비스의 데이터는 ID로만 참조합니다. (상품 ID, 주문 ID, 회원 ID) 서비스 간 호출은 order → product(Feign + 서킷 브레이커, 06.01·06.04) 하나뿐이고, 나머지는 아직 독립적으로 동작합니다.
+다른 서비스의 데이터는 ID로만 참조합니다. (상품 ID, 주문 ID, 회원 ID) 서비스 간 호출은 order → product(Feign + 재시도·서킷 브레이커·폴백, 06장) 하나뿐이고, 나머지는 아직 독립적으로 동작합니다.
 서비스 간 연동(주문 시 재고 확인, 결제 완료 → 주문 상태 변경 → 배송 생성 등)은 06장(동기 호출·서킷 브레이커), 07장(이벤트)에서 붙입니다.
 
 ```
@@ -665,13 +671,13 @@ CLOSED ──(최근 10번 중 50% 이상 실패)──▶ OPEN ──(5초 후)
 | `wait-duration-in-open-state` | 5s | OPEN 유지 시간 |
 | `permitted-number-of-calls-in-half-open-state` | 3 | 복구 확인용 시험 호출 수 |
 | `ignore-exceptions` | 4xx | 없는 상품(404) 등은 장애로 세지 않음 |
-| Feign 타임아웃 / TimeLimiter | 연결 1초·읽기 2초 / 3초 | 게이트웨이(5초)보다 먼저 실패 |
+| Feign 타임아웃 / TimeLimiter | 연결 1초·읽기 2초 / 4초 (재시도 포함 전체) | 게이트웨이(5초)보다 먼저 실패 |
 
-| 상황 | order 응답 | 걸린 시간 (실측) |
+| 상황 | order 응답 | 걸린 시간 (실측, 06.05 기준) |
 |---|---|---|
-| 정상 | 201 | 0.26초 |
-| product 중지, 서킷 CLOSED | 503 `상품 서비스 호출에 실패했습니다` | 약 1초 (연결 타임아웃) |
-| 서킷 OPEN | 503 `상품 서비스 장애로 주문할 수 없습니다 (서킷 OPEN)` | 약 0.01초 (호출 안 함) |
+| 정상 | 201 | 0.3초 |
+| product 중지, 서킷 CLOSED | 재시도 3번 후 폴백 → 503 `일시적인 오류로 주문할 수 없습니다...` | 약 3.2초 (06.04 재시도 없을 때 약 1초) |
+| 서킷 OPEN (10번째 호출부터) | 폴백 → 503 (같은 안내) | 약 0.01초 (호출 안 함) |
 | product 복구 후 5초 경과 | 201 × 3 → CLOSED | |
 
 ```bash
@@ -683,7 +689,25 @@ docker compose start product
 ```
 
 - 서킷 이름은 Feign 클라이언트 이름(`product-service`)입니다. (`FeignCircuitBreakerConfig`의 `CircuitBreakerNameResolver`) 서비스 하나에 서킷 하나라, product의 어느 API가 실패하든 함께 집계됩니다.
-- 폴백이 없을 때 Feign 실패는 `NoFallbackAvailableException`으로 감싸져 나오므로, `OrderService`에서 원인을 꺼내 404 → 400, 그 외 → 503으로 바꿉니다.
+- 폴백(06.05)이 있으므로 서킷 OPEN·타임아웃·5xx 모두 예외 대신 폴백 응답이 됩니다. 아래 표의 실측값은 06.05(재시도 포함) 기준입니다.
+
+#### 재시도 · 폴백 (06.05)
+
+```
+OrderService ─▶ [서킷 브레이커 + TimeLimiter 4초 ─▶ (Retry 최대 3번 ─▶ HTTP 호출)] ─▶ product
+                       │ 실패(재시도까지 모두 실패, 서킷 OPEN 포함)
+                       ▼
+               ProductServiceClientFallbackFactory ─▶ "상품 정보 조회 불가" 응답 ─▶ 503 부드러운 안내
+```
+
+| 패턴 | 대응하는 장애 | 이 프로젝트 |
+|---|---|---|
+| 재시도 | 일시적 오류 (순간 네트워크 오류, 배포 중 503) | `resilience4j.retry.instances.product-service`: 최대 3번, 100ms 간격, GET만, IO 예외·502/503/504만 |
+| 서킷 브레이커 | 지속적 장애 | 재시도까지 모두 실패해야 실패 1건. 일시적 오류는 서킷에 영향 없음 |
+| 폴백 | 실패했을 때의 대체 동작 | 404 → 400 (없는 상품), 그 외 → "조회 불가" 기본 응답 → 503 "일시적인 오류로 주문할 수 없습니다. 잠시 후 다시 시도해주세요." |
+
+- 대가: product가 완전히 죽으면 서킷이 열리기 전까지는 주문 하나가 재시도 때문에 약 3.2초(연결 타임아웃 1초 × 3 + 대기) 걸립니다. (06.04는 약 1초) 서킷이 열린 뒤에는 즉시 폴백합니다.
+- 폴백에서 캐시(13장 Redis)의 오래된 상품 정보를 돌려주는 방식으로 발전시킬 수 있습니다.
 
 ### payment (결제)
 
@@ -745,6 +769,6 @@ cd order && ./gradlew bootRun     # DB 기본 주소: localhost:5435/order (conf
 | 서비스 | DB (호스트 포트) | 마이그레이션 | 테스트 |
 |---|---|---|---|
 | product | `product` (5434) | V1 `products` | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404) |
-| order | `order` (5435) | V1 `orders`, `order_items` | `OrderTest`(생성 검증·상태 전이), `OrderControllerTest`(생성·내 주문·취소·관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `ProductCircuitBreakerTest`(서킷 이름, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
+| order | `order` (5435) | V1 `orders`, `order_items` | `OrderTest`(생성 검증·상태 전이), `OrderControllerTest`(생성·내 주문·취소·관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
 | payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제) |
 | shipping | `shipping` (5437) | V1 `shipments` (주문 ID 유니크) | `ShipmentTest`(상태 전이), `ShipmentControllerTest`(생성·중복 409·발송·완료·고객 추적) |

@@ -45,5 +45,16 @@ resilience4j:
     instances:
       product-service:
         # Spring Cloud Circuit Breaker 는 호출마다 TimeLimiter 도 건다 (기본 1초).
-        # Feign 타임아웃(연결 1초 + 읽기 2초)보다 길게, 게이트웨이 응답 타임아웃(5초)보다 짧게
-        timeout-duration: 3s
+        # 재시도를 포함한 호출 전체의 상한. 게이트웨이 응답 타임아웃(5초)보다 짧게
+        timeout-duration: 4s
+  # --- 재시도 (wikidocs 06.05) ---
+  # Spring Cloud Circuit Breaker 는 Retry 를 적용하지 않으므로, RetryCapability(Feign Client 래퍼)가 이 설정을 쓴다.
+  # 재시도는 서킷 안쪽에서 일어나, 재시도까지 모두 실패해야 서킷의 실패 1건이 된다. (GET 만)
+  retry:
+    instances:
+      product-service:
+        max-attempts: 3 # 최대 3번 시도 (첫 시도 + 재시도 2번)
+        wait-duration: 100ms # 재시도 사이 대기
+        retry-exceptions:
+          - java.io.IOException # 연결 실패, 읽기 타임아웃 (Feign Client 단계의 예외)
+          - com.example.order.client.RetryableStatusException # 502/503/504 응답

@@ -17,19 +17,21 @@ import org.springframework.test.web.servlet.post
 import tools.jackson.databind.json.JsonMapper
 
 /**
- * 서킷 브레이커 통합 테스트: 가짜 product-service 를 장애(500) 상태로 만들고
- * order 의 주문 생성이 어떻게 반응하는지 확인한다. (설정: config-repo/order-service.yml)
+ * product 호출 안정성 통합 테스트: 가짜 product-service 에 장애를 일으키고
+ * 재시도(06.05) → 서킷 브레이커(06.04) → 폴백(06.05)이 어떻게 반응하는지 확인한다.
+ * (설정: config-repo/order-service.yml 의 resilience4j.*)
  */
 @Import(TestcontainersConfiguration::class)
 @SpringBootTest
 @AutoConfigureMockMvc
-class ProductCircuitBreakerTest(
+class ProductResilienceTest(
     private val mockMvc: MockMvc,
     private val jsonMapper: JsonMapper,
     private val circuitBreakerRegistry: CircuitBreakerRegistry,
 ) : DescribeSpec({
 
     val circuitBreaker = { circuitBreakerRegistry.circuitBreaker("product-service") }
+    val fallbackMessage = "일시적인 오류로 주문할 수 없습니다. 잠시 후 다시 시도해주세요."
 
     beforeEach {
         FakeProductService.clear()
@@ -50,24 +52,55 @@ class ProductCircuitBreakerTest(
         )
     }
 
-    describe("product-service 서킷 브레이커") {
+    describe("재시도 (Retry)") {
+        it("일시적 503 두 번 뒤 성공하면 주문이 된다 (총 3번 호출, 서킷에는 성공 1건)") {
+            FakeProductService.failNext(503, times = 2)
+
+            order().andExpect { status { isCreated() } }
+            FakeProductService.hits.get() shouldBe 3
+            circuitBreaker().metrics.numberOfSuccessfulCalls shouldBe 1
+            circuitBreaker().metrics.numberOfFailedCalls shouldBe 0
+        }
+
+        it("3번 모두 503 이면 재시도를 멈추고 폴백 (서킷에는 실패 1건)") {
+            FakeProductService.failNext(503, times = 3)
+
+            order().andExpect {
+                status { isServiceUnavailable() }
+                jsonPath("$.detail") { value(fallbackMessage) }
+            }
+            FakeProductService.hits.get() shouldBe 3
+            circuitBreaker().metrics.numberOfFailedCalls shouldBe 1
+        }
+
+        it("500(서버 버그)과 404 는 재시도하지 않는다") {
+            FakeProductService.failNext(500)
+            order().andExpect { status { isServiceUnavailable() } }
+            FakeProductService.hits.get() shouldBe 1
+
+            order(productId = 999).andExpect { status { isBadRequest() } }
+            FakeProductService.hits.get() shouldBe 2
+        }
+    }
+
+    describe("서킷 브레이커 + 폴백") {
         it("Feign 클라이언트 이름(product-service)으로 서킷이 만들어지고, 정상 호출은 CLOSED 를 유지한다") {
             order().andExpect { status { isCreated() } }
             circuitBreaker().state shouldBe CircuitBreaker.State.CLOSED
             circuitBreaker().metrics.numberOfSuccessfulCalls shouldBe 1
         }
 
-        it("장애(500)가 이어지면 10번째 호출에서 OPEN, 이후에는 product 를 호출하지 않고 즉시 503") {
-            FakeProductService.failing = true
+        it("장애가 이어지면 OPEN, 이후에는 product 를 호출하지 않고 폴백으로 즉시 안내") {
+            FakeProductService.failing = true // 계속 500
 
             repeat(10) { order().andExpect { status { isServiceUnavailable() } } }
             circuitBreaker().state shouldBe CircuitBreaker.State.OPEN
             FakeProductService.hits.get() shouldBe 10
 
-            // OPEN: 네트워크 요청 없이 로컬에서 바로 실패 (CallNotPermittedException)
+            // OPEN: 네트워크 요청 없이 폴백 응답 → 예외 대신 부드러운 안내
             order().andExpect {
                 status { isServiceUnavailable() }
-                jsonPath("$.detail") { value("상품 서비스 장애로 주문할 수 없습니다. 잠시 후 다시 시도하세요. (서킷 OPEN)") }
+                jsonPath("$.detail") { value(fallbackMessage) }
             }
             FakeProductService.hits.get() shouldBe 10
         }
@@ -85,8 +118,13 @@ class ProductCircuitBreakerTest(
             circuitBreaker().state shouldBe CircuitBreaker.State.CLOSED
         }
 
-        it("없는 상품(404)은 장애가 아니므로 아무리 많아도 서킷이 열리지 않는다") {
-            repeat(12) { order(productId = 999).andExpect { status { isBadRequest() } } }
+        it("없는 상품(404)은 폴백으로 덮지 않고 400, 서킷 실패로도 세지 않는다") {
+            repeat(12) {
+                order(productId = 999).andExpect {
+                    status { isBadRequest() }
+                    jsonPath("$.detail") { value("존재하지 않는 상품입니다: 999") }
+                }
+            }
             circuitBreaker().state shouldBe CircuitBreaker.State.CLOSED
             circuitBreaker().metrics.numberOfFailedCalls shouldBe 0
         }
