@@ -11,7 +11,7 @@
 | gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 05절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시, 프로파일) |
 | member | [`member/`](member) | 회원 API | 05장 05절 (역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
 | product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 독립 서비스 (연동은 06·07장) |
-| order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 09장 02절 (CQRS 명령 모델, Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 결제 완료 이벤트 발행: Spring Kafka `KafkaTemplate`) |
+| order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 09장 03절 (CQRS 명령·조회 모델 분리, Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 결제 완료 이벤트 발행: Spring Kafka `KafkaTemplate`) |
 | payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 독립 서비스 (연동은 06·07장) |
 | shipping | [`shipping/`](shipping) | 배송 API (발송·배송 완료·추적) + 결제 완료 이벤트로 배송 자동 생성 | 08장 04절 (`@KafkaListener` 구독, 멱등성, 재시도·DLT) |
 | config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) + 설정 변경 감지·Bus 방송, 프로파일별 설정 | 05장 05절 |
@@ -156,6 +156,7 @@ kotlin-msa/
 | [08.04](https://wikidocs.net/298457) | Spring Kafka로 이벤트 파이프라인 재구성: `KafkaTemplate`(파티셔닝 키) + `@KafkaListener` (07장 Stream 코드 교체) | order, shipping, config-service |
 | 09.01 | CQRS 패턴의 이해 | 개념 절 |
 | [09.02](https://wikidocs.net/298498) | Command 모델: 명령 객체 + 애그리거트 메서드 + Command Handler, 배송지 변경 API | order |
+| [09.03](https://wikidocs.net/298499) | Query 모델: 조회 전용 테이블 `order_summaries` + 조회 리포지토리·서비스, 명령/조회 컨트롤러 분리 | order |
 
 ## 빠른 시작
 
@@ -306,6 +307,11 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 배송지 변경 범위 | 주소만 (`newAddress`) | 받는 사람·연락처·주소를 통째로 | 배송지 = 세 값의 묶음 |
 | 명령 응답 | 생성: 201 + `Location`, 빈 본문 / 변경·취소: 200 빈 본문 | 생성: 201 + `Location` + `{"id": N}` / 변경·취소·관리자 상태 변경: 204 | 명령은 결과 데이터를 돌려주지 않되, 클라이언트가 헤더를 파싱하지 않아도 되게 ID만. 본문이 없으면 204가 정확 |
 | 조회 위치 | 다음 절(09.03)에서 | 명령(`OrderService`)과 조회(`OrderQueryService`)를 지금 클래스부터 분리. 조회는 아직 쓰기 모델을 그대로 읽음 | 09.03에서 조회 쪽만 바꾸면 되도록 |
+| 읽기 모델 필드 (09.03) | `productName`(상품 1개), `totalAmount: BigDecimal` | 대표 상품명(첫 항목) + `itemCount`, `Long` | 주문이 여러 상품. 화면에서 "키보드 외 1건"으로 표시 |
+| 목록 응답 | `OrderSummary` 엔티티를 그대로 JSON으로 | `OrderSummaryResponse` DTO | 엔티티를 API 계약으로 노출하지 않음 |
+| 읽기 모델을 쓰는 조회 | 내 주문 목록 | 내 주문 목록만. 상세·관리자 목록은 쓰기 모델 그대로 | 상세는 항목·배송지까지 필요하고 방금 바꾼 값이 바로 보여야 함 (요약 모델로는 부족) |
+| 기존 주문 | (새 프로젝트라 없음) | `V2` 마이그레이션에서 기존 주문을 `order_summaries`로 한 번 옮김 | 이미 있는 주문이 목록에서 사라지지 않도록 |
+| 컨트롤러 | "분리할 수도 있다" | `OrderCommandController`(POST·PATCH) / `OrderQueryController`(GET)로 분리 | 같은 경로(`/api/v1/orders`), 메서드로 역할 구분 |
 | 이벤트 클래스 위치 | 공통 모듈 또는 각 서비스 | 구독하는 서비스(`shipping/event/OrderPaidEvent`)에 필요한 필드만 정의 | 서비스 간 공유 라이브러리 결합을 피함 (JSON으로 주고받음) |
 | DB 공통 설정 | 서비스마다 반복 | JPA·Flyway 설정은 `application.yml`, prod DB 접속 정보(`${DB_URL}` 등)는 `application-prod.yml`에 한 번만 | DB를 쓰는 서비스가 5개로 늘어 중복 제거 |
 
@@ -659,8 +665,8 @@ member와 같은 구조(독립 Gradle 프로젝트, `api`/`service`/`domain` 패
 | POST | `/api/v1/orders` | 주문 생성 (상품 ID·상품명·단가·수량, 받는 사람·주소) → `CREATED`, 총액 계산. 응답: 201 + `Location` + `{"id": N}` | `USER` |
 | PATCH | `/api/v1/orders/{orderId}/shipping-info` | 배송지 변경 (받는 사람·연락처·주소, `CREATED`만) → 204 | `USER` |
 | POST | `/api/v1/orders/{orderId}/cancel` | 주문 취소 (`CREATED`·`PAID`만) → 204 | `USER` |
-| GET | `/api/v1/orders` | 내 주문 목록 (최신순) | `USER` |
-| GET | `/api/v1/orders/{orderId}` | 내 주문 상세 | `USER` |
+| GET | `/api/v1/orders` | 내 주문 목록 (최신순, 읽기 모델: 대표 상품명·항목 수·총액·상태) | `USER` |
+| GET | `/api/v1/orders/{orderId}` | 내 주문 상세 (항목·배송지 포함, 쓰기 모델) | `USER` |
 | GET | `/api/v1/admin/orders?status=` | 전체 주문 (상태 필터) | `ADMIN` |
 | PATCH | `/api/v1/admin/orders/{orderId}/status` | 상태 변경 → 204 | `ADMIN` |
 
@@ -672,10 +678,9 @@ member와 같은 구조(독립 Gradle 프로젝트, `api`/`service`/`domain` 패
 상태를 바꾸는 요청(쓰기)과 조회(읽기)를 나눕니다. 쓰기 쪽은 이렇게 흐릅니다.
 
 ```
-OrderController ─(HTTP 요청 + X-Member-Id → 명령)─▶ OrderService (Command Handler, @Transactional)
+OrderCommandController ─(HTTP 요청 + X-Member-Id → 명령)─▶ OrderService (Command Handler, @Transactional)
     ─▶ ① 애그리거트 조회 (내 주문인지 확인, 아니면 404)  ② 애그리거트 메서드 호출 ─▶ Order (규칙 검사·상태 변경)
     ─▶ 커밋 시 JPA 변경 감지로 UPDATE
-조회: OrderController ─▶ OrderQueryService (readOnly) ─▶ OrderResponse   (09.03에서 조회 전용 모델로)
 ```
 
 | 명령 (`command/OrderCommands.kt`) | 애그리거트 메서드 | 규칙 (위반 시) |
@@ -688,6 +693,24 @@ OrderController ─(HTTP 요청 + X-Member-Id → 명령)─▶ OrderService (Co
 - 명령은 결과 데이터를 돌려주지 않습니다. 생성만 새 주문 ID를 주고, 내용은 `GET`으로 조회합니다.
 - 서비스는 흐름만 조율하고 규칙은 `Order`가 지킵니다. 그래서 규칙은 스프링 없이 `OrderTest`로 검증합니다.
 - 명령 객체는 HTTP 요청 DTO와 분리되어 있어 서비스가 웹 계층(`api` 패키지)에 의존하지 않습니다. (요청 → 명령 변환은 `OrderDto.kt`의 `toCommand`)
+
+#### 조회(Query) 모델 (CQRS, 09.03)
+
+```
+OrderQueryController (GET) ─▶ OrderQueryService (readOnly)
+    ├─ 내 주문 목록 ─▶ OrderSummaryRepository ─▶ order_summaries (읽기 모델: 조인·계산 없음)
+    └─ 상세·관리자 ─▶ OrderRepository ─▶ orders + order_items (쓰기 모델)
+```
+
+| | 쓰기 모델 (`orders` + `order_items`) | 읽기 모델 (`order_summaries`) |
+|---|---|---|
+| 목적 | 규칙을 지키며 상태 변경 (애그리거트) | 목록 화면에 바로 쓸 값 |
+| 구조 | 정규화 (주문 1 : 항목 N) | 비정규화 (주문당 1행: 대표 상품명, 항목 수, 총액, 상태, 주문 시각) |
+| 목록 조회 비용 | 항목 조인(`@EntityGraph`) + 응답 변환 | 인덱스 `(member_id, ordered_at DESC)` 하나 |
+| 코드 | `domain/Order`, `OrderRepository` | `query/OrderSummary`, `OrderSummaryRepository` (규칙 없음) |
+
+- 두 모델은 같은 DB의 다른 테이블이지만 FK로 묶지 않았습니다. 읽기 모델은 나중에 다른 저장소(Elasticsearch, Redis 등)로 옮길 수 있습니다.
+- **아직 동기화가 없습니다.** 명령은 쓰기 모델에만 저장하므로, 09.03 이후 새로 만든 주문과 상태 변경은 목록에 반영되지 않습니다. (상세에는 보임) → 09.04에서 이벤트 + 프로젝터로 채웁니다. `V2` 마이그레이션 이전의 주문은 한 번 옮겨 두었습니다.
 
 #### 결제 완료 이벤트 발행 (KafkaTemplate, 07.04 → 08.04)
 
@@ -903,6 +926,6 @@ cd order && ./gradlew bootRun     # DB 기본 주소: localhost:5435/order (conf
 | 서비스 | DB (호스트 포트) | 마이그레이션 | 테스트 |
 |---|---|---|---|
 | product | `product` (5434) | V1 `products` | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404) |
-| order | `order` (5435) | V1 `orders`, `order_items` | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
+| order | `order` (5435) | V1 `orders`, `order_items` / V2 `order_summaries` (읽기 모델, 기존 주문 이관) | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문 목록은 읽기 모델에서 최신순·요약 필드만·쓰기 모델에만 있는 주문은 아직 없음, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
 | payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제) |
 | shipping | `shipping` (5437) | V1 `shipments` (주문 ID 유니크) | `ShipmentTest`(상태 전이), `ShipmentControllerTest`(생성·중복 409·발송·완료·고객 추적), `ShippingEventConsumerTest`(Testcontainers Kafka에 일반 `KafkaProducer`로 키 + JSON 발행 → 배송 `READY` 생성, 중복 이벤트는 하나만, 처리 실패는 3번 시도 후 DLT(실패 원인 헤더)·다음 메시지 정상 처리, 깨진 JSON은 원본 그대로 DLT) |

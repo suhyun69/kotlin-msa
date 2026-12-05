@@ -3,6 +3,9 @@ package com.example.order.api
 import com.example.order.FakeProductService
 import com.example.order.TestcontainersConfiguration
 import com.example.order.domain.OrderRepository
+import com.example.order.domain.OrderStatus
+import com.example.order.query.OrderSummary
+import com.example.order.query.OrderSummaryRepository
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
 import org.springframework.boot.test.context.SpringBootTest
@@ -14,6 +17,7 @@ import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.patch
 import org.springframework.test.web.servlet.post
 import tools.jackson.databind.json.JsonMapper
+import java.time.LocalDateTime
 
 /** 통합 테스트: X-Member-Id 헤더(게이트웨이가 넣어 주는 값)로 회원을 구분한다. */
 @Import(TestcontainersConfiguration::class)
@@ -23,10 +27,12 @@ class OrderControllerTest(
     private val mockMvc: MockMvc,
     private val jsonMapper: JsonMapper,
     private val orderRepository: OrderRepository,
+    private val orderSummaryRepository: OrderSummaryRepository,
 ) : DescribeSpec({
 
     beforeEach {
         orderRepository.deleteAll()
+        orderSummaryRepository.deleteAll()
         // product-service(가짜)에 판매 중인 상품 등록
         FakeProductService.clear()
         FakeProductService.register(id = 1, name = "키보드", price = 50_000, stockQuantity = 10)
@@ -135,17 +141,39 @@ class OrderControllerTest(
         }
     }
 
-    describe("내 주문 조회") {
-        it("내 주문만 최신순으로 보인다") {
-            val first = createOrder(memberId = 1)
-            val second = createOrder(memberId = 1)
-            createOrder(memberId = 2)
+    describe("내 주문 목록 (읽기 모델 order_summaries)") {
+        fun summary(orderId: Long, memberId: Long, orderedAt: LocalDateTime, status: OrderStatus = OrderStatus.CREATED) =
+            OrderSummary(orderId, memberId, "키보드", 2, 120_000, status, orderedAt)
+
+        it("읽기 모델에서 내 주문만 최신순으로, 요약 필드만 돌려준다") {
+            val now = LocalDateTime.now()
+            orderSummaryRepository.saveAll(
+                listOf(
+                    summary(orderId = 101, memberId = 1, orderedAt = now.minusMinutes(10)),
+                    summary(orderId = 102, memberId = 1, orderedAt = now, status = OrderStatus.PAID),
+                    summary(orderId = 103, memberId = 2, orderedAt = now),
+                ),
+            )
 
             mockMvc.get("/api/v1/orders") { header("X-Member-Id", 1) }.andExpect {
                 jsonPath("$.length()") { value(2) }
-                jsonPath("$[0].id") { value(second) }
-                jsonPath("$[1].id") { value(first) }
+                jsonPath("$[0].id") { value(102) }
+                jsonPath("$[0].status") { value("PAID") }
+                jsonPath("$[0].productName") { value("키보드") }
+                jsonPath("$[0].itemCount") { value(2) }
+                jsonPath("$[0].totalAmount") { value(120_000) }
+                jsonPath("$[0].items") { doesNotExist() } // 항목·배송지는 상세 조회에서
+                jsonPath("$[1].id") { value(101) }
             }
+        }
+
+        it("쓰기 모델에만 저장된 주문은 아직 목록에 없다 (동기화는 09.04 프로젝터)") {
+            val id = createOrder(memberId = 1)
+            mockMvc.get("/api/v1/orders") { header("X-Member-Id", 1) }
+                .andExpect { jsonPath("$.length()") { value(0) } }
+            // 상세는 쓰기 모델에서 읽으므로 바로 보인다
+            mockMvc.get("/api/v1/orders/$id") { header("X-Member-Id", 1) }
+                .andExpect { status { isOk() } }
         }
 
         it("다른 회원의 주문은 404") {
