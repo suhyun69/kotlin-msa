@@ -28,7 +28,7 @@ import org.springframework.transaction.annotation.Transactional
  * 명령은 결과 데이터를 돌려주지 않는다. (생성만 새 주문 ID) 조회는 OrderQueryService 가 맡는다.
  *
  * 읽기 모델(order_summaries)은 모른다 (09.04): 상태가 바뀌면 이벤트만 던지고,
- * 커밋 후 Kafka 로 나간 이벤트를 프로젝터(OrderProjector)가 받아 읽기 모델을 고친다.
+ * 커밋된 이벤트(outbox → Debezium → Kafka)를 프로젝터(OrderProjector)가 받아 읽기 모델을 고친다.
  * (한 트랜잭션에서 두 모델에 모두 쓰는 '듀얼 라이트'는 하지 않는다)
  */
 @Service
@@ -36,7 +36,7 @@ import org.springframework.transaction.annotation.Transactional
 class OrderService(
     private val orderRepository: OrderRepository,
     private val productServiceClient: ProductServiceClient, // Feign 클라이언트 주입
-    private val eventPublisher: ApplicationEventPublisher, // 스프링 내부 이벤트 (커밋 후 Kafka 로 발행)
+    private val eventPublisher: ApplicationEventPublisher, // 스프링 내부 이벤트 → 같은 트랜잭션으로 outbox 기록 (11.04)
 ) {
     /**
      * 주문 생성. 상품마다 product-service 를 호출해 판매 중인지, 재고가 충분한지 확인한다.
@@ -119,7 +119,7 @@ class OrderService(
     fun changeStatus(command: ChangeOrderStatusCommand) {
         val order = orderRepository.findByIdOrNull(command.orderId) ?: throw notFound(command.orderId)
         order.changeStatus(command.status)
-        // 실제 Kafka 전송은 커밋 후 OrderEventPublisher 가 수행 (롤백되면 나가지 않음)
+        // OrderEventRecorder 가 같은 트랜잭션으로 outbox 에 기록 → 커밋되면 Debezium 이 발행 (롤백되면 둘 다 없음)
         eventPublisher.publishEvent(OrderStatusChangedEvent.from(order)) // 읽기 모델용 (모든 상태)
         if (command.status == OrderStatus.PAID) { // 결제 완료 → shipping 용
             eventPublisher.publishEvent(OrderPaidEvent.from(order))

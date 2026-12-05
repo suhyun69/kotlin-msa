@@ -142,7 +142,7 @@ class OrderEventPublishTest(
         it("PAID 가 아닌 상태 변경(취소)이나 실패한 변경(409)은 발행하지 않는다") {
             val cancelled = createOrder()
             changeStatus(cancelled, "CANCELLED").andExpect { status { isNoContent() } }
-            changeStatus(cancelled, "PAID").andExpect { status { isConflict() } } // 롤백 → 커밋 후 발행도 없음
+            changeStatus(cancelled, "PAID").andExpect { status { isConflict() } } // 롤백 → outbox 에도 기록되지 않음
 
             findEvent(cancelled, timeout = Duration.ofSeconds(3)).shouldBeEmpty()
         }

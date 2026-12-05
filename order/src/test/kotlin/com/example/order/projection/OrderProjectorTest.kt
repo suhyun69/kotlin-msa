@@ -22,7 +22,10 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
 import org.springframework.context.annotation.Import
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.http.MediaType
-import org.springframework.kafka.core.KafkaTemplate
+import org.apache.kafka.clients.producer.KafkaProducer
+import org.apache.kafka.clients.producer.ProducerConfig
+import org.apache.kafka.clients.producer.ProducerRecord
+import org.apache.kafka.common.serialization.StringSerializer
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.patch
@@ -45,9 +48,18 @@ class OrderProjectorTest(
     private val mockMvc: MockMvc,
     private val jsonMapper: JsonMapper,
     private val orderSummaryRepository: OrderSummaryRepository,
-    private val kafkaTemplate: KafkaTemplate<String, Any>,
     private val kafka: KafkaContainer,
 ) : DescribeSpec({
+
+    // 순서가 뒤바뀐 이벤트·중복 이벤트를 직접 넣기 위한 일반 프로듀서 (값 = JSON)
+    val producer by lazy {
+        KafkaProducer(mapOf<String, Any>(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG to kafka.bootstrapServers), StringSerializer(), StringSerializer())
+    }
+    afterSpec { producer.close() }
+
+    fun send(topic: String, orderId: Long, event: Any) {
+        producer.send(ProducerRecord(topic, "$orderId", jsonMapper.writeValueAsString(event))).get()
+    }
 
     beforeEach {
         FakeProductService.clear()
@@ -121,17 +133,17 @@ class OrderProjectorTest(
 
         it("상태 변경이 생성보다 먼저 와도 재시도로 기다렸다가 반영한다 (토픽이 달라 순서 보장 없음)") {
             val orderId = 800_001L
-            kafkaTemplate.send(OrderTopics.STATUS_CHANGED, "$orderId", OrderStatusChangedEvent(orderId, OrderStatus.PAID, LocalDateTime.now())).get()
+            send(OrderTopics.STATUS_CHANGED, orderId, OrderStatusChangedEvent(orderId, OrderStatus.PAID, LocalDateTime.now()))
             Thread.sleep(700) // 첫 처리 실패(요약 없음) → 재시도 대기 중
-            kafkaTemplate.send(OrderTopics.CREATED, "$orderId", created(orderId)).get()
+            send(OrderTopics.CREATED, orderId, created(orderId))
 
             eventually(15.seconds) { statusOf(orderId) shouldBe OrderStatus.PAID }
         }
 
         it("같은 생성 이벤트가 두 번 와도 요약은 하나 (멱등)") {
             val orderId = 800_002L
-            repeat(2) { kafkaTemplate.send(OrderTopics.CREATED, "$orderId", created(orderId)).get() }
-            kafkaTemplate.send(OrderTopics.STATUS_CHANGED, "$orderId", OrderStatusChangedEvent(orderId, OrderStatus.PAID, LocalDateTime.now())).get()
+            repeat(2) { send(OrderTopics.CREATED, orderId, created(orderId)) }
+            send(OrderTopics.STATUS_CHANGED, orderId, OrderStatusChangedEvent(orderId, OrderStatus.PAID, LocalDateTime.now()))
 
             eventually(15.seconds) { statusOf(orderId) shouldBe OrderStatus.PAID }
             orderSummaryRepository.findAll().count { it.orderId == orderId } shouldBe 1
@@ -139,7 +151,7 @@ class OrderProjectorTest(
 
         it("끝내 생성 이벤트가 오지 않는 상태 변경은 재시도 후 DLT 로 간다") {
             val orderId = 800_003L
-            kafkaTemplate.send(OrderTopics.STATUS_CHANGED, "$orderId", OrderStatusChangedEvent(orderId, OrderStatus.PAID, LocalDateTime.now())).get()
+            send(OrderTopics.STATUS_CHANGED, orderId, OrderStatusChangedEvent(orderId, OrderStatus.PAID, LocalDateTime.now()))
 
             eventually(30.seconds) {
                 readKeys(kafka, OrderTopics.STATUS_CHANGED + ".dlt") shouldContain "$orderId"

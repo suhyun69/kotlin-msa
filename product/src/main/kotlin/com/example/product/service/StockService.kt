@@ -16,7 +16,7 @@ import org.springframework.transaction.annotation.Transactional
 class StockService(
     private val productRepository: ProductRepository,
     private val stockDeductionRepository: StockDeductionRepository,
-    private val eventPublisher: ApplicationEventPublisher, // SAGA 이벤트 (커밋 후 Kafka 로)
+    private val eventPublisher: ApplicationEventPublisher, // SAGA 이벤트 → 같은 트랜잭션으로 outbox 기록 (11.04)
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 

@@ -40,6 +40,28 @@ services:
       timeout: 10s
       retries: 30
 
+  # 트랜잭셔널 아웃박스의 '집배원' (11.04): order·payment·product DB 의 outbox INSERT 를 WAL 에서 읽어 Kafka 로 발행
+  # 커넥터 설정은 debezium/connectors/*.json, 등록은 make up (debezium/register.sh)
+  connect:
+    image: quay.io/debezium/connect:3.7.1.Final
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: debezium-connect
+      CONFIG_STORAGE_TOPIC: debezium_connect_configs # 커넥터 설정
+      OFFSET_STORAGE_TOPIC: debezium_connect_offsets # 어디까지 읽었는지 (WAL 위치)
+      STATUS_STORAGE_TOPIC: debezium_connect_statuses
+      HEAP_OPTS: -Xms256m -Xmx512m
+    ports:
+      - "${CONNECT_PORT:-8086}:8083" # Kafka Connect REST API
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8083/connectors"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
   # 중앙 설정 서버 (native: config-service/src/main/resources/config-repo 의 파일을 제공)
   config-service:
     build: ./config-service
@@ -109,6 +131,7 @@ services:
   # --- 상품 서비스 + 전용 DB (Database per Service) ---
   product-db:
     image: postgres:17-alpine
+    command: ["postgres", "-c", "wal_level=logical"] # Debezium 이 WAL 에서 outbox 변경을 읽도록 (11.04)
     environment:
       POSTGRES_DB: product
       POSTGRES_USER: product
@@ -148,6 +171,7 @@ services:
   # --- 주문 서비스 + 전용 DB (Database per Service) ---
   order-db:
     image: postgres:17-alpine
+    command: ["postgres", "-c", "wal_level=logical"] # Debezium 이 WAL 에서 outbox 변경을 읽도록 (11.04)
     environment:
       POSTGRES_DB: order
       POSTGRES_USER: order
@@ -187,6 +211,7 @@ services:
   # --- 결제 서비스 + 전용 DB (Database per Service) ---
   payment-db:
     image: postgres:17-alpine
+    command: ["postgres", "-c", "wal_level=logical"] # Debezium 이 WAL 에서 outbox 변경을 읽도록 (11.04)
     environment:
       POSTGRES_DB: payment
       POSTGRES_USER: payment

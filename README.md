@@ -10,13 +10,14 @@
 |---|---|---|---|
 | gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 05절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시, 프로파일) |
 | member | [`member/`](member) | 회원 API | 05장 05절 (역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
-| product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 10장 05절 (SAGA: 결제 완료 이벤트로 재고 차감, 성공/실패 이벤트 발행) |
-| order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 10장 05절 (SAGA: 주문 생성 이벤트로 시작 → 재고 차감 성공 시 확정·결제 거절/재고 실패 시 취소, CQRS 명령·조회 모델 분리 + 이벤트 프로젝터로 동기화, Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 결제 완료 이벤트 발행: Spring Kafka `KafkaTemplate`) |
-| payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 10장 05절 (SAGA: 주문 생성 이벤트로 자동 결제 → 결제 완료/실패 이벤트, 보상: 재고 차감 실패 시 결제 취소) |
+| product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 11장 04절 (이벤트 발행: 트랜잭셔널 아웃박스 + Debezium, SAGA: 결제 완료 이벤트로 재고 차감, 성공/실패 이벤트 발행) |
+| order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 11장 04절 (SAGA: 주문 생성 이벤트로 시작 → 재고 차감 성공 시 확정·결제 거절/재고 실패 시 취소, CQRS 명령·조회 모델 분리 + 이벤트 프로젝터로 동기화, Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 이벤트 발행: 트랜잭셔널 아웃박스 + Debezium) |
+| payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 11장 04절 (이벤트 발행: 트랜잭셔널 아웃박스 + Debezium, SAGA: 주문 생성 이벤트로 자동 결제 → 결제 완료/실패 이벤트, 보상: 재고 차감 실패 시 결제 취소) |
 | shipping | [`shipping/`](shipping) | 배송 API (발송·배송 완료·추적) + 결제 완료 이벤트로 배송 자동 생성 | 08장 04절 (`@KafkaListener` 구독, 멱등성, 재시도·DLT) |
 | config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) + 설정 변경 감지·Bus 방송, 프로파일별 설정 | 05장 05절 |
 | consul | `docker-compose.yml` | 서비스 디스커버리 (HashiCorp Consul) | 05장 02절 |
 | kafka | `docker-compose.yml` | 메시지 브로커 (Spring Cloud Bus 전파 + 주문 이벤트·SAGA, KRaft 단일 노드) | 05장 04절, 08장 04절, 10장 05절 |
+| connect | `docker-compose.yml`, [`debezium/`](debezium) | Debezium (Kafka Connect): order·payment·product DB의 `outbox` 테이블 → Kafka 발행 | 11장 04절 |
 
 ```
                     config-service :8888 ── ⓪ 기동 시 설정 제공 ──┬───────────────────┐
@@ -32,7 +33,8 @@
                                └─(/api/v1/shipments/**)─▶ shipping :8085 ──▶ shipping-db :5437
                                  (관리자 API /api/v1/admin/{members|products|orders|payments|shipments}/** 도 같은 서비스로)
 
-이벤트 (08.04): order ─(PAID 시 KafkaTemplate, 키=orderId)─▶ kafka: ecommerce.orders.paid (파티션 3) ─(그룹 shipping-service-group)─▶ shipping (@KafkaListener → 배송 READY 생성)
+이벤트 발행 (11.04): order·payment·product ─(비즈니스 데이터와 같은 트랜잭션)─▶ 각 DB 의 outbox 테이블 ─(WAL)─▶ connect (Debezium) ─(키=orderId)─▶ kafka
+이벤트 (08.04): order ─(PAID)─▶ kafka: ecommerce.orders.paid (파티션 3) ─(그룹 shipping-service-group)─▶ shipping (@KafkaListener → 배송 READY 생성)
                처리 실패 시 총 3번 시도 → ecommerce.orders.paid.dlt (DLT)
 CQRS (09.04):  order ─(생성·상태 변경)─▶ ecommerce.orders.created / ecommerce.orders.status-changed ─(그룹 order-projection-group)─▶ order 프로젝터 → order_summaries
 SAGA (10.05): order ─▶ ecommerce.orders.created ─(payment-group)─▶ payment: 결제 ─┬─▶ ecommerce.payments.completed ─(product-group)─▶ product: 재고 차감
@@ -100,7 +102,8 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 - Spring Cloud 2026.0.0 (Spring Cloud Gateway — WebFlux/Netty, Spring Cloud Consul Discovery, LoadBalancer, Spring Cloud Config, OpenFeign)
 - HashiCorp Consul 2.1 (서비스 디스커버리)
 - Spring Cloud Bus + Apache Kafka 4.3 (설정 변경 전파)
-- Spring for Apache Kafka (`KafkaTemplate`, `@KafkaListener`: 서비스 간 이벤트. 07장의 Spring Cloud Stream에서 08.04에 교체, Bus는 계속 Stream 바인더 사용)
+- Spring for Apache Kafka (`@KafkaListener`: 서비스 간 이벤트. 07장의 Spring Cloud Stream에서 08.04에 교체, Bus는 계속 Stream 바인더 사용)
+- Debezium 3.7 (Kafka Connect, PostgreSQL `pgoutput` + Outbox Event Router): 트랜잭셔널 아웃박스 발행 (11.04)
 - PostgreSQL 17, Flyway
 - Gradle 9.9 (Kotlin DSL)
 - Docker Compose
@@ -115,6 +118,7 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 kotlin-msa/
 ├── docker-compose.yml   # consul + kafka + config-service + 서비스별 DB(PostgreSQL) + 각 서비스 + gateway
 ├── Makefile             # make up / down / clean ...
+├── debezium/            # Debezium 커넥터 설정(connectors/*.json) + 등록 스크립트(register.sh)
 ├── config-service/      # 중앙 설정 서버 (독립 Gradle 프로젝트)
 │   ├── Dockerfile
 │   └── src/main/resources/config-repo/   # 각 서비스 설정 파일 (책의 config Git 저장소 역할)
@@ -167,6 +171,8 @@ kotlin-msa/
 | 10.01~10.03 | SAGA 패턴, 코레오그래피 vs 오케스트레이션 | 개념 절 (코레오그래피 방식으로 진행) |
 | [10.04](https://wikidocs.net/298534) | 보상 트랜잭션: 재고 차감 실패 이벤트 → 결제 취소(payment) · 주문 취소(order), 멱등성 | order, payment |
 | [10.05](https://wikidocs.net/298609) | 코레오그래피 SAGA 전체 파이프라인: 주문 생성 → 결제 → 재고 차감 → 주문 확정 (+ 결제 거절 경로) | order, payment, product |
+| 11.01~11.03 | DB 선택, 최종 일관성, 이종 DB 동기화(Kafka Connect, Debezium) | 개념 절 (Debezium은 11.04에서 아웃박스 발행에 사용) |
+| [11.04](https://wikidocs.net/298676) | 트랜잭셔널 아웃박스: 이벤트를 `outbox` 테이블에 같은 트랜잭션으로 저장 → Debezium CDC가 Kafka로 발행 | order, payment, product, docker-compose |
 
 ## 빠른 시작
 
@@ -183,7 +189,8 @@ make up
 3. member·product·order·payment·shipping 이미지 빌드 및 기동 → config-service에서 설정을 받아오고, Flyway가 각자의 DB 스키마 초기화, Consul에 `{서비스}-service`로 등록
 4. gateway 이미지 빌드 및 기동 → config-service에서 설정을 받아오고, Consul에 `gateway-service`로 등록
 5. 모든 서비스의 `/actuator/health`가 `UP`이 될 때까지 대기
-6. Consul의 각 서비스 헬스 체크가 `passing`이 될 때까지 대기 (게이트웨이는 passing 인스턴스로만 라우팅)
+6. Debezium 커넥터 등록 (`debezium/register.sh`: order·payment·product의 `outbox` → Kafka, RUNNING까지 대기)
+7. Consul의 각 서비스 헬스 체크가 `passing`이 될 때까지 대기 (게이트웨이는 passing 인스턴스로만 라우팅)
 
 | 명령 | 설명 |
 |---|---|
@@ -193,6 +200,7 @@ make up
 | `make logs` | 전체 로그 보기 (`make logs s=gateway`처럼 서비스 지정 가능) |
 | `make ps` | 컨테이너 상태 |
 | `make db` | psql 접속 (기본 member, `make db s=order`처럼 서비스 지정) |
+| `make connectors` | Debezium 커넥터 상태 (`RUNNING`이어야 이벤트가 나감) |
 
 호스트 포트 기본값과 변경용 환경변수:
 
@@ -206,6 +214,7 @@ make up
 | consul (UI·API) | `8500` | `CONSUL_PORT` |
 | config-service | `8888` | `CONFIG_PORT` |
 | kafka (호스트용 리스너) | `9094` | `KAFKA_PORT` |
+| connect (Kafka Connect REST) | `8086` | `CONNECT_PORT` |
 
 ```bash
 GATEWAY_PORT=9000 make up
@@ -296,16 +305,16 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 서킷 상태 확인 | - | dev에서 `/actuator/circuitbreakers`, `/actuator/circuitbreakerevents` 노출 (health에는 넣지 않음) | health에 넣으면 서킷 OPEN 시 order까지 DOWN → Consul이 order를 빼 버림 |
 | LoadBalancer 의존성 | 언급 없음 | `spring-cloud-starter-loadbalancer` 명시 | `@FeignClient(name=...)`를 서비스 이름으로 찾으려면 필요 |
 | Kafka 브로커 주소 | `localhost:9092` (서비스마다) | `spring.kafka.bootstrap-servers: ${KAFKA_BROKERS:localhost:9094}`를 공통 설정(`config-repo/application.yml`)에 한 번 | 호스트용 리스너는 9094 (05.04 Bus 구성), compose 안에서는 `kafka:9092` |
-| 직렬화기·역직렬화기·acks 위치 (08.04) | `spring.kafka.producer.*` / `spring.kafka.consumer.*` (yml) | 코드 (`order/event/KafkaProducerConfig`, `shipping/event/KafkaConsumerConfig`) | Bus의 Stream Kafka 바인더도 `spring.kafka.*`를 가져다 씀 → yml에 JSON 직렬화기를 넣으면 Bus 메시지가 깨짐 |
+| 직렬화기·역직렬화기·acks 위치 (08.04) | `spring.kafka.producer.*` / `spring.kafka.consumer.*` (yml) | 코드 (08.04 `order/event/KafkaProducerConfig` → 11.04부터 발행은 Debezium, `shipping/event/KafkaConsumerConfig`) | Bus의 Stream Kafka 바인더도 `spring.kafka.*`를 가져다 씀 → yml에 JSON 직렬화기를 넣으면 Bus 메시지가 깨짐 |
 | JSON 직렬화기 | `JsonSerializer` / `JsonDeserializer` | `JacksonJsonSerializer` / `JacksonJsonDeserializer` (스프링의 `JsonMapper` 사용) | Spring Kafka 4는 Jackson 3용 클래스를 따로 둠 (기존 클래스는 Jackson 2용, deprecated) |
 | 타입 정보 | `spring.json.trusted.packages: com.ecommerce.shipping.event` | 발행자는 타입 헤더를 붙이지 않고(`noTypeInfo()`), 구독자는 항상 자기 `OrderPaidEvent`로 읽음 (`VALUE_DEFAULT_TYPE`) | 책 설정은 `__TypeId__` 헤더의 **발행자 클래스**(`com.ecommerce.order.event...`)를 찾으므로 패키지가 다른 서비스 간에는 동작하지 않음 |
 | `auto-offset-reset: earliest` | yml 전체 | `@KafkaListener(properties = ["auto.offset.reset=earliest"])` | yml에 두면 Bus의 익명 그룹도 옛 리프레시 이벤트를 다시 읽음 |
-| `acks: all` | 데이터 무결성을 위해 설정 | 명시는 하되 Kafka 3.0+ 기본값 (`enable.idempotence=true`와 함께) | 기본값이라 바뀌는 동작은 없음 |
+| `acks: all` | 데이터 무결성을 위해 설정 | 명시는 하되 Kafka 3.0+ 기본값 (`enable.idempotence=true`와 함께). 11.04부터는 Debezium(Kafka Connect)의 프로듀서가 보내며 기본값 그대로 | 기본값이라 바뀌는 동작은 없음 |
 | 토픽 생성 | 언급 없음 (브로커 자동 생성) | order가 `NewTopic` Bean으로 파티션 3개 생성 (기존 1개짜리 토픽은 KafkaAdmin이 3개로 늘림) | 파티셔닝 키를 쓰려면 파티션이 여러 개여야 의미가 있음. 토픽은 발행자가 소유 |
 | 실패 처리 (08.04) | 컨슈머 코드만 (예외 처리 없음) | `DefaultErrorHandler`(1초→2초, 총 3번) + `DeadLetterPublishingRecoverer` → `ecommerce.orders.paid.dlt`, 역직렬화기는 `ErrorHandlingDeserializer`로 감쌈 | 07.05의 재시도·DLQ 동작 유지. 깨진 JSON은 재시도 없이 바로 DLT (안 감싸면 같은 메시지에서 무한 실패) |
 | `RECEIVED_KEY` 헤더 | `key: String` | `key: String?` (`required = false`) | 키 없이 보낸 메시지(Stream 시절 메시지 등)도 처리 |
 | 발행 시점 | 주문 생성·결제 처리(`createAndPayOrder`) 끝에서 결제 성공을 가정하고 발행 | 주문이 `PAID`로 바뀔 때 (`PATCH /api/v1/admin/orders/{id}/status`) | 결제 연동 전까지는 관리자 상태 변경이 "결제 완료" 역할 |
-| 발행 타이밍 | 트랜잭션 안에서 바로 `streamBridge.send` / `kafkaTemplate.send` | 스프링 이벤트 → `@TransactionalEventListener(AFTER_COMMIT)`에서 발행 | 커밋 전에 보내면 롤백돼도 이벤트가 나감. 커밋 후 발행 실패(유실)는 11장 아웃박스에서 해결 |
+| 발행 타이밍 | 트랜잭션 안에서 바로 `streamBridge.send` / `kafkaTemplate.send` | (07~10장) 스프링 이벤트 → `@TransactionalEventListener(AFTER_COMMIT)`에서 발행 → (11.04) 같은 트랜잭션으로 outbox 저장 | 커밋 전에 보내면 롤백돼도 이벤트가 나감. 커밋 후 발행은 실패하면 유실 → 아웃박스로 해결 |
 | 이벤트 금액 타입 | `BigDecimal` | `Long` | 이 프로젝트의 금액은 모두 원 단위 `Long` |
 | 이벤트 필드 | 주문 ID·회원 ID·총액·주문 항목 | + 받는 사람 이름·연락처·주소 | 07.05에서 shipping이 order를 다시 호출하지 않고 배송을 만들 수 있도록 |
 | 배송지 정보 | 이벤트에 없어 생략 (이벤트를 풍부하게 하거나 order 동기 호출 제안) | 07.04에서 이벤트에 받는 사람 정보를 넣어 그대로 사용 | 배송 엔티티가 받는 사람 정보를 필수로 가짐. 동기 호출은 order 장애에 다시 묶임 |
@@ -342,6 +351,14 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 재고 부족 처리 | 예외 → 실패 이벤트 | 예외 대신 실패 이벤트로 정상 종료 (재시도 안 함). 시스템 장애(DB 등)만 재시도 → DLT | 재고 부족은 재시도해도 결과가 같은 비즈니스 실패 |
 | `payment-group` 시작 위치 | (기본값) | `auto.offset.reset=latest` | `ecommerce.orders.created`에는 09.04부터 쌓인 옛 주문 이벤트가 있음. 처음 배포 때 이것들을 결제하면 안 됨 |
 | 수동 결제·상태 변경 API | (SAGA로 대체) | 그대로 둠 (운영자 개입·테스트용) | SAGA가 멈췄을 때(DLT 등) 사람이 마무리할 수단 |
+| 아웃박스 적용 범위 (11.04) | order의 `OrderCreated` 예시 | order·payment·product의 모든 이벤트 (주문 3종, 결제 2종, 재고 2종) | 한 단계라도 유실되면 SAGA가 멈춤 |
+| outbox 저장 위치 | 서비스 코드에서 `outboxRepository.save(...)` | 서비스는 그대로 스프링 이벤트를 던지고, `*EventRecorder`(`@EventListener`)가 같은 트랜잭션에서 `Outbox.put` | 08~10장의 서비스 코드를 바꾸지 않음. `Propagation.MANDATORY`로 트랜잭션 밖 저장을 막음 |
+| outbox 컬럼 | `id`, `aggregate_type`, `aggregate_id`, `event_type`, `payload` | + `topic`, `created_at`. Event Router가 `topic` 값을 그대로 토픽 이름으로 씀 | 기존 토픽 이름(`ecommerce.*`)과 구독자를 그대로 두기 위해. 책 방식(`aggregate_type` 기준)이면 `outbox.event.Order` 같은 토픽이 됨 |
+| `payload` 타입 | JSON | `TEXT` | `jsonb`는 저장할 때 키 순서·공백을 바꿈. 지금까지 보내던 JSON 문자열을 그대로 보내기 위해 |
+| Kafka 메시지 모양 | (언급 없음) | 키 = `aggregate_id`(orderId), 값 = `payload` 그대로, 헤더 `id`·`eventType`·`aggregateType`. Debezium 문맥 헤더는 끔 (`extended.headers.enabled=false`) | 구독자(shipping·프로젝터·SAGA 리스너)를 한 줄도 고치지 않음 |
+| outbox 행 삭제 | (선택) 발행 후 삭제 | `OutboxCleaner`가 7일(`outbox.retention`) 지난 행을 1시간마다 삭제 | Debezium은 WAL을 읽으므로 언제 지워도 발행에 영향 없음. 며칠은 남겨 무엇이 나갔는지 확인 |
+| 커넥터 등록 | (Kafka Connect REST 예시) | 설정 파일 `debezium/connectors/*.json` + `make up`이 `register.sh`로 PUT (멱등) | outbox 테이블(Flyway)이 생긴 뒤 등록해야 함 |
+| 테스트 | - | Testcontainers로 Postgres(`wal_level=logical`)·Kafka·Debezium Connect를 띄우고 저장소의 커넥터 설정을 그대로 등록 | 이벤트가 운영과 같은 경로(outbox → Debezium → Kafka)로 나가는지 검증 |
 | 컨트롤러 | "분리할 수도 있다" | `OrderCommandController`(POST·PATCH) / `OrderQueryController`(GET)로 분리 | 같은 경로(`/api/v1/orders`), 메서드로 역할 구분 |
 | 이벤트 클래스 위치 | 공통 모듈 또는 각 서비스 | 구독하는 서비스(`shipping/event/OrderPaidEvent`)에 필요한 필드만 정의 | 서비스 간 공유 라이브러리 결합을 피함 (JSON으로 주고받음) |
 | DB 공통 설정 | 서비스마다 반복 | JPA·Flyway 설정은 `application.yml`, prod DB 접속 정보(`${DB_URL}` 등)는 `application-prod.yml`에 한 번만 | DB를 쓰는 서비스가 5개로 늘어 중복 제거 |
@@ -675,6 +692,51 @@ member와 같은 구조(독립 Gradle 프로젝트, `api`/`service`/`domain` 패
 - 헤더 없이 서비스에 직접 호출하면 401, 잘못된 값은 400, 없는 리소스는 404, 상태 전이 위반·중복은 409를 반환합니다. (`GlobalExceptionHandler`)
 - 관리자 API(`/api/v1/admin/**`)는 게이트웨이가 `ADMIN` 역할을 검사합니다.
 
+### 이벤트 발행: 트랜잭셔널 아웃박스 + Debezium (11.04)
+
+10장까지는 DB 커밋 후(`AFTER_COMMIT`) `KafkaTemplate`으로 직접 보냈습니다. 커밋과 전송 사이에 앱이 죽거나 브로커가 응답하지 않으면 이벤트가 사라지고, SAGA·읽기 모델·배송이 그 주문에서 멈췄습니다. 이제 앱은 Kafka에 직접 쓰지 않습니다.
+
+```
+OrderService / PaymentService / StockService (@Transactional)
+  ├─ 비즈니스 데이터 저장 (orders, payments, products …)
+  └─ 스프링 이벤트 ─▶ *EventRecorder (@EventListener, 같은 트랜잭션) ─▶ Outbox.put ─▶ outbox 테이블 INSERT
+                                    ── 하나의 커밋 (둘 다 저장되거나, 둘 다 없음) ──
+PostgreSQL WAL (wal_level=logical) ─▶ connect: Debezium PostgresConnector (pgoutput, 복제 슬롯 <서비스>_outbox)
+  ─▶ Outbox Event Router ─▶ 토픽 = outbox.topic, 키 = outbox.aggregate_id(orderId), 값 = outbox.payload, 헤더 eventType·aggregateType
+```
+
+| outbox 컬럼 | 예 | Kafka 로 |
+|---|---|---|
+| `id` (UUID) | `5e8664f5-…` | 헤더 `id` (구독자의 중복 제거에 쓸 수 있음) |
+| `aggregate_type` | `Order` | 헤더 `aggregateType` |
+| `aggregate_id` | `21` | 키 (같은 주문은 같은 파티션 → 순서 보장) |
+| `event_type` | `OrderCreated` | 헤더 `eventType` |
+| `topic` | `ecommerce.orders.created` | 토픽 |
+| `payload` | `{"orderId":21,…}` | 값 (그대로) |
+| `created_at` | | 정리 기준 (7일) |
+
+- **원자성:** 주문이 커밋되면 이벤트도 커밋되어 있고, 롤백되면 둘 다 없습니다. `Outbox.put`은 `Propagation.MANDATORY`라 트랜잭션 밖에서 부르면 예외입니다.
+- **최소 한 번 발행:** Debezium은 커밋된 WAL을 읽고, 어디까지 읽었는지(오프셋)를 Kafka에 저장합니다. Connect나 Kafka가 멈춰도 다시 살아나면 멈춘 지점부터 발행합니다. 중복이 생길 수 있으므로 구독자는 모두 멱등합니다(07.05·09.04·10.04·10.05).
+- **순서:** 같은 주문의 이벤트는 커밋 순서대로, 같은 키 → 같은 파티션으로 나갑니다. (한 트랜잭션의 `OrderStatusChanged` → `OrderPaid`도 저장 순서대로)
+- 구독자는 바뀐 것이 없습니다. 토픽·키·값(JSON)이 전과 같습니다.
+- 토픽은 계속 각 서비스가 `NewTopic`으로 만듭니다 (`KafkaTopicConfig`). 커넥터는 `make up`이 서비스 기동(Flyway) 후 등록합니다.
+- 대가: Kafka Connect라는 운영할 구성 요소가 늘고, 발행이 수십~수백 ms 늦어집니다. 커넥터가 오래 멈추면 복제 슬롯이 WAL을 붙잡아 DB 디스크가 늘어나므로 `make connectors`로 상태를 확인해야 합니다.
+
+```bash
+make connectors     # → order-outbox / payment-outbox / product-outbox: RUNNING
+make db s=order     # → select event_type, topic, aggregate_id, created_at from outbox order by created_at desc limit 5;
+# 메시지 확인 (키·헤더 포함)
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
+  --topic ecommerce.orders.created --from-beginning --formatter-property print.key=true --formatter-property print.headers=true
+# → id:5e86…,eventType:OrderCreated,aggregateType:Order	21	{"orderId":21,…}
+
+# Connect 가 멈춰 있어도 주문은 받고, 다시 살아나면 이어서 처리된다
+docker compose stop connect
+# (주문 생성 → 주문은 CREATED 로 저장, outbox 에 OrderCreated, 결제는 아직 없음)
+docker compose start connect
+# → 약 10초 뒤 결제 → 재고 차감 → 주문 PAID → 배송 READY
+```
+
 ### product (상품)
 
 | Method | Path | 설명 | 인증 |
@@ -750,7 +812,7 @@ OrderQueryController (GET) ─▶ OrderQueryService (readOnly)
 #### 쓰기 → 읽기 동기화: 이벤트 + 프로젝터 (CQRS, 09.04)
 
 ```
-OrderService (명령) ── orders 에만 쓰고 커밋 ──▶ OrderEventPublisher (AFTER_COMMIT)
+OrderService (명령) ── orders + outbox 를 한 트랜잭션으로 커밋 ──▶ Debezium (11.04)
     ├─ 주문 생성       ─▶ ecommerce.orders.created        ─┐ (키 = orderId)
     └─ 상태 변경(모두) ─▶ ecommerce.orders.status-changed ─┤
                                                            ▼  그룹 order-projection-group
@@ -771,15 +833,15 @@ OrderService (명령) ── orders 에만 쓰고 커밋 ──▶ OrderEventPub
 | 끝내 요약 행이 없음 | `ecommerce.orders.status-changed.dlt`로 격리, 다음 메시지 계속 |
 
 ```bash
-make logs s=order   # → OrderCreatedEvent sent to ecommerce.orders.created ... / Projecting OrderCreatedEvent: orderId=15
+make logs s=order   # → Projecting OrderCreatedEvent: orderId=15
 docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group order-projection-group
 ```
 
-- 남은 과제: 커밋 후 Kafka 전송이 실패하면 읽기 모델이 그 변경을 영영 못 받습니다. (결제 완료 이벤트와 같은 문제) → 11장 트랜잭셔널 아웃박스
+- 이벤트는 트랜잭셔널 아웃박스로 나가므로(11.04), 커밋된 변경은 반드시 읽기 모델까지 전달됩니다. (Kafka·Debezium이 멈춰도 다시 살아나면 전달)
 
 #### 주문 SAGA 전체 흐름 (코레오그래피, 10.05)
 
-주문 생성부터 확정까지를 세 서비스가 이벤트로 이어 갑니다. 각 단계는 자기 DB의 로컬 트랜잭션이고, 커밋 후 다음 단계의 이벤트를 발행합니다. (모든 키 = orderId, 파티션 3)
+주문 생성부터 확정까지를 세 서비스가 이벤트로 이어 갑니다. 각 단계는 자기 DB의 로컬 트랜잭션이고, 다음 단계의 이벤트를 같은 트랜잭션으로 outbox에 남기면 Debezium이 발행합니다(11.04). (모든 키 = orderId, 파티션 3)
 
 ```
 ① order:   POST /api/v1/orders → CREATED ─▶ ecommerce.orders.created
@@ -800,7 +862,6 @@ docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-se
 - 모든 단계가 **멱등**합니다: 결제는 이 주문의 결제 기록이 있으면, 재고는 `stock_deductions` 기록이 있으면, 확정은 이미 `PAID` 이후면 건너뜁니다.
 - 확정 이벤트가 왔는데 주문이 이미 취소됐으면(SAGA 도중 고객이 취소) 확정하지 않고 재시도 후 `ecommerce.stock.decreased.dlt`로 보냅니다. 결제·재고가 남아 있으므로 사람이 확인해야 합니다.
 - 남은 과제
-  - 각 단계의 "DB 커밋 후 Kafka 전송"이 실패하면 SAGA가 그 자리에서 멈춥니다. → 11장 트랜잭셔널 아웃박스
   - `PAID` 주문을 고객이 취소해도 환불·재고 복구·배송 취소는 자동으로 일어나지 않습니다. (취소 SAGA는 다루지 않음)
   - 흐름 전체가 코드 여러 곳에 흩어져 있어 한눈에 보기 어렵습니다. (코레오그래피의 단점, 오케스트레이션과 비교는 10.02~10.03)
 
@@ -808,7 +869,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-se
 # 정상: 재고 3개짜리 상품을 2개 주문 → 잠시 뒤 PAID, 결제 APPROVED, 재고 1, 배송 READY
 # 재고 부족: 같은 상품을 다시 2개 주문 → CANCELLED (재고가 부족합니다: 상품 3, 재고 1, 요청 2), 결제 CANCELLED
 # 결제 거절: 1,000만 원 넘는 주문 → CANCELLED (1회 결제 한도(10000000원)를 초과했습니다.), 결제 FAILED
-make logs s=payment   # → OrderCreatedEvent received ... / PaymentCompletedEvent sent to ecommerce.payments.completed
+make logs s=payment   # → OrderCreatedEvent received ... / Payment approved for orderId: 17
 make logs s=product   # → PaymentCompletedEvent received ... / Stock decreased for orderId: 17
 docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group product-group
 ```
@@ -836,13 +897,14 @@ echo '16:{"orderId":16,"memberId":7,"reason":"재고가 부족합니다: 마우�
 # → order 16: CANCELLED (cancelReason: 재고가 부족합니다: 마우스), payment: CANCELLED
 ```
 
-#### 결제 완료 이벤트 발행 (KafkaTemplate, 07.04 → 08.04)
+#### 결제 완료 이벤트 발행 (07.04 → 08.04 → 11.04 아웃박스)
 
 주문이 `PAID`로 바뀌면 `OrderPaidEvent`를 Kafka 토픽 `ecommerce.orders.paid`로 발행합니다. (구독: shipping)
 
 ```
 OrderService.changeStatus(PAID) ─▶ ApplicationEventPublisher (스프링 내부 이벤트)
-    ─(트랜잭션 커밋 후)─▶ OrderEventPublisher ─ kafkaTemplate.send("ecommerce.orders.paid", key = orderId, event) ─▶ 파티션 0~2
+    ─(같은 트랜잭션)─▶ OrderEventRecorder ─▶ outbox (topic = ecommerce.orders.paid, aggregate_id = orderId)
+    ─(커밋 → WAL)─▶ Debezium ─ key = orderId ─▶ ecommerce.orders.paid 파티션 0~2
 ```
 
 ```json
@@ -851,14 +913,12 @@ OrderService.changeStatus(PAID) ─▶ ApplicationEventPublisher (스프링 내�
 ```
 
 - **파티셔닝 키 = orderId**: 같은 주문의 이벤트는 항상 같은 파티션으로 가서 순서가 보장됩니다. (다른 주문끼리는 파티션별로 병렬 처리)
-- 토픽은 발행자인 order가 `NewTopic` Bean으로 만듭니다. (파티션 3, 복제 1. `KafkaProducerConfig`)
-- `send`는 비동기입니다. 브로커 응답(파티션·오프셋)과 실패는 콜백에서 로그로 남깁니다.
+- 토픽은 발행자인 order가 `NewTopic` Bean으로 만듭니다. (파티션 3, 복제 1. `KafkaTopicConfig`)
 - 값은 JSON, 타입 헤더(`__TypeId__`)는 붙이지 않습니다. 구독자는 자기 클래스로 받습니다.
-- 커밋 후에 보내므로 롤백된 변경(예: 취소된 주문을 PAID로 바꾸려다 409)은 발행되지 않습니다.
-- 남은 과제: DB 커밋은 됐는데 Kafka 전송이 실패하면 이벤트가 유실됩니다. (로그만 남김) → 11장 트랜잭셔널 아웃박스
+- 롤백된 변경(예: 취소된 주문을 PAID로 바꾸려다 409)은 outbox에도 남지 않아 발행되지 않습니다. 커밋된 변경은 반드시 발행됩니다. (아래 트랜잭셔널 아웃박스 절)
 
 ```bash
-make logs s=order   # → OrderPaidEvent sent: key=10, partition=1, offset=0
+make db s=order     # → select event_type, topic, aggregate_id from outbox order by created_at desc;
 # 발행된 이벤트 직접 보기 (키 포함)
 docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
   --topic ecommerce.orders.paid --from-beginning --formatter-property print.key=true --formatter-property print.partition=true
@@ -1049,9 +1109,11 @@ cd order && ./gradlew bootRun     # DB 기본 주소: localhost:5435/order (conf
 ./gradlew test                    # Testcontainers PostgreSQL, Docker 필요
 ```
 
+- order·payment·product 테스트는 Postgres(`wal_level=logical`)·Kafka·Debezium Connect 컨테이너를 한 네트워크에 띄우고, `debezium/connectors/*.json`을 DB 접속 정보만 바꿔 등록합니다. (`TestcontainersConfiguration`, `DebeziumOutboxConnector`) 이벤트가 운영과 같은 경로로 나갑니다.
+
 | 서비스 | DB (호스트 포트) | 마이그레이션 | 테스트 |
 |---|---|---|---|
-| product | `product` (5434) | V1 `products` / V2 `stock_deductions` (재고 차감 멱등성) | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404), `StockSagaTest`(Testcontainers Kafka: 결제 완료 이벤트 → 여러 상품 재고 차감·성공 이벤트, 하나라도 부족하면 아무것도 차감 안 하고 실패 이벤트(사유), 판매 중지·없는 상품도 실패 이벤트, 중복 이벤트는 한 번만 차감) |
-| order | `order` (5435) | V1 `orders`, `order_items` / V2 `order_summaries` (읽기 모델, 기존 주문 이관) / V3 읽기 모델 재동기화 / V4 `cancel_reason` | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문 목록은 읽기 모델에서 최신순·요약 필드만, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `OrderCompensationTest`(재고 차감 실패 이벤트 → 주문 취소·사유·목록 반영, PAID 주문도 취소, 중복 이벤트는 첫 사유 유지), `OrderSagaTest`(재고 차감 성공 → PAID·배송용 결제 완료 이벤트·목록 반영, 중복 이벤트는 한 번만 확정, 취소된 주문은 DLT, 결제 거절 → 사유와 함께 취소), `OrderProjectorTest`(주문 생성 → 잠시 뒤 목록에 요약, 결제 → 취소가 차례로 반영, 상태 변경이 생성보다 먼저 와도 재시도로 반영, 중복 생성은 하나만, 끝내 없는 주문은 DLT), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
-| payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제), `PaymentCompensationTest`(Testcontainers Kafka: 재고 차감 실패 이벤트 → 승인 결제 취소, 중복 이벤트는 한 번만, 결제 없는 주문은 DLT), `PaymentSagaTest`(주문 생성 이벤트 → 승인·결제 완료 이벤트(상품·수량 포함), 한도 초과 → `FAILED`·결제 실패 이벤트, 중복 이벤트는 한 번만 결제) |
+| product | `product` (5434) | V1 `products` / V2 `stock_deductions` (재고 차감 멱등성) / V3 `outbox` | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404), `StockSagaTest`(Testcontainers Kafka: 결제 완료 이벤트 → 여러 상품 재고 차감·성공 이벤트, 하나라도 부족하면 아무것도 차감 안 하고 실패 이벤트(사유), 판매 중지·없는 상품도 실패 이벤트, 중복 이벤트는 한 번만 차감) |
+| order | `order` (5435) | V1 `orders`, `order_items` / V2 `order_summaries` (읽기 모델, 기존 주문 이관) / V3 읽기 모델 재동기화 / V4 `cancel_reason` / V5 `outbox` | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문 목록은 읽기 모델에서 최신순·요약 필드만, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `OrderCompensationTest`(재고 차감 실패 이벤트 → 주문 취소·사유·목록 반영, PAID 주문도 취소, 중복 이벤트는 첫 사유 유지), `OutboxTest`(주문과 이벤트가 한 트랜잭션으로 outbox에 저장, Debezium이 그 토픽으로 발행(키·값·헤더), 한 트랜잭션의 이벤트는 저장 순서대로, 롤백된 변경은 outbox에도 없음, 트랜잭션 밖 저장은 예외, 7일 지난 행만 정리), `OrderSagaTest`(재고 차감 성공 → PAID·배송용 결제 완료 이벤트·목록 반영, 중복 이벤트는 한 번만 확정, 취소된 주문은 DLT, 결제 거절 → 사유와 함께 취소), `OrderProjectorTest`(주문 생성 → 잠시 뒤 목록에 요약, 결제 → 취소가 차례로 반영, 상태 변경이 생성보다 먼저 와도 재시도로 반영, 중복 생성은 하나만, 끝내 없는 주문은 DLT), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
+| payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) / V2 `outbox` | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제), `PaymentCompensationTest`(Testcontainers Kafka: 재고 차감 실패 이벤트 → 승인 결제 취소, 중복 이벤트는 한 번만, 결제 없는 주문은 DLT), `PaymentSagaTest`(주문 생성 이벤트 → 승인·결제 완료 이벤트(상품·수량 포함), 한도 초과 → `FAILED`·결제 실패 이벤트, 중복 이벤트는 한 번만 결제) |
 | shipping | `shipping` (5437) | V1 `shipments` (주문 ID 유니크) | `ShipmentTest`(상태 전이), `ShipmentControllerTest`(생성·중복 409·발송·완료·고객 추적), `ShippingEventConsumerTest`(Testcontainers Kafka에 일반 `KafkaProducer`로 키 + JSON 발행 → 배송 `READY` 생성, 중복 이벤트는 하나만, 처리 실패는 3번 시도 후 DLT(실패 원인 헤더)·다음 메시지 정상 처리, 깨진 JSON은 원본 그대로 DLT) |
