@@ -11,7 +11,7 @@
 | gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 05절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시, 프로파일) |
 | member | [`member/`](member) | 회원 API | 05장 05절 (역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
 | product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 독립 서비스 (연동은 06·07장) |
-| order | [`order/`](order) | 주문 API (주문 생성·취소, 상태 전이) | 독립 서비스 (연동은 06·07장) |
+| order | [`order/`](order) | 주문 API (주문 생성·취소, 상태 전이) | 06장 01절 (OpenFeign으로 product 조회: 판매 상태·재고 확인) |
 | payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 독립 서비스 (연동은 06·07장) |
 | shipping | [`shipping/`](shipping) | 배송 API (발송·배송 완료·추적) | 독립 서비스 (연동은 06·07장) |
 | config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) + 설정 변경 감지·Bus 방송, 프로파일별 설정 | 05장 05절 |
@@ -27,6 +27,7 @@
 클라이언트 ──▶ gateway :8080 ──┬─(/api/v1/members/**)───▶ member   :8081 ──▶ member-db   :5433
                                ├─(/api/v1/products/**)──▶ product  :8082 ──▶ product-db  :5434
                                ├─(/api/v1/orders/**)────▶ order    :8083 ──▶ order-db    :5435
+                               │                            └─ Feign (lb://product-service, 게이트웨이 거치지 않음) ─▶ product
                                ├─(/api/v1/payments/**)──▶ payment  :8084 ──▶ payment-db  :5436
                                └─(/api/v1/shipments/**)─▶ shipping :8085 ──▶ shipping-db :5437
                                  (관리자 API /api/v1/admin/{members|products|orders|payments|shipments}/** 도 같은 서비스로)
@@ -88,7 +89,7 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 
 - Kotlin 2.4.21, Java 25
 - Spring Boot 4.2.0 (Spring MVC, Spring Data JPA, Actuator)
-- Spring Cloud 2026.0.0 (Spring Cloud Gateway — WebFlux/Netty, Spring Cloud Consul Discovery, LoadBalancer, Spring Cloud Config)
+- Spring Cloud 2026.0.0 (Spring Cloud Gateway — WebFlux/Netty, Spring Cloud Consul Discovery, LoadBalancer, Spring Cloud Config, OpenFeign)
 - HashiCorp Consul 2.1 (서비스 디스커버리)
 - Spring Cloud Bus + Apache Kafka 4.3 (설정 변경 전파)
 - PostgreSQL 17, Flyway
@@ -138,6 +139,7 @@ kotlin-msa/
 | [05.04](https://wikidocs.net/298437) | 설정 형상 관리, 동적 리프레시(`/actuator/refresh`), Spring Cloud Bus(Kafka) 전파 | config-service, gateway, member, kafka |
 | [05.05](https://wikidocs.net/298440) | 환경 분리(dev, prod): 프로파일별 설정 파일 | config-service, gateway, member |
 | (추가) | 이커머스 서비스: 상품·주문·결제·배송 (독립 서비스, member 구조를 따름) | product, order, payment, shipping, gateway, config-service |
+| [06.01](https://wikidocs.net/298447) | OpenFeign 선언적 REST 클라이언트: order → product 상품 조회 | order |
 
 ## 빠른 시작
 
@@ -247,7 +249,12 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | prod 비밀 값 | `'{cipher}...'` 암호화 | 기본값 없는 `${JWT_SECRET}`, `${DB_PASSWORD}` 등 환경변수 필수 | 암호화는 다루지 않음. 값이 없으면 기동 실패로 사고 방지 |
 | prod 노출 축소 | - | refresh 엔드포인트, Swagger UI, API 문서 비공개 | 운영 공격면 축소 |
 | 이커머스 서비스 | 장마다 product/order 일부 코드만 등장 | 상품·주문·결제·배송을 독립 서비스로 먼저 완성 (서비스 간 호출 없음) | 서비스 간 연동(06장 동기 호출, 07장 이벤트)을 붙일 토대 |
-| 주문 상품 정보 | 상품 서비스 조회 | 클라이언트가 보낸 상품명·단가를 스냅샷으로 저장 (검증 없음) | 연동 전 단계. 06장에서 상품 서비스 조회로 검증 예정 |
+| 주문 상품 정보 | 상품 서비스 조회 | 06.01부터 Feign으로 상품을 조회해 판매 상태·재고를 확인. 상품명·단가는 아직 클라이언트 값 저장 | 단계적으로 연동 |
+| Feign 응답 DTO | `id, name, price, stockQuantity` | `status`(문자열) 추가 | 판매 중지 상품 주문을 막기 위해. product의 enum에 의존하지 않도록 문자열 |
+| 재고 부족 | `IllegalArgumentException` (400) | `check` → 409, 판매 중지도 409 | 요청 형식이 아니라 현재 상태 문제 (이 프로젝트의 예외 규칙) |
+| 없는 상품 | - | product의 404(`FeignException.NotFound`)를 400으로 변환 | 주문 요청이 잘못된 것 |
+| 여러 상품 주문 | 단일 `productId` | 주문 항목마다 상품 조회 | 이 프로젝트의 주문은 여러 항목 |
+| LoadBalancer 의존성 | 언급 없음 | `spring-cloud-starter-loadbalancer` 명시 | `@FeignClient(name=...)`를 서비스 이름으로 찾으려면 필요 |
 | DB 공통 설정 | 서비스마다 반복 | JPA·Flyway 설정은 `application.yml`, prod DB 접속 정보(`${DB_URL}` 등)는 `application-prod.yml`에 한 번만 | DB를 쓰는 서비스가 5개로 늘어 중복 제거 |
 
 ## API 문서 (Swagger UI)
@@ -566,7 +573,7 @@ Swagger UI에서는 로그인 API로 받은 `accessToken`을 우측 상단 **Aut
 ## 이커머스 서비스 (product · order · payment · shipping)
 
 member와 같은 구조(독립 Gradle 프로젝트, `api`/`service`/`domain` 패키지, PostgreSQL + Flyway, Kotest + Testcontainers)로 만든 네 서비스입니다.
-지금은 **서로 호출하지 않는 독립 서비스**이며, 다른 서비스의 데이터는 ID로만 참조합니다. (상품 ID, 주문 ID, 회원 ID)
+다른 서비스의 데이터는 ID로만 참조합니다. (상품 ID, 주문 ID, 회원 ID) 서비스 간 호출은 order → product(Feign, 06.01) 하나뿐이고, 나머지는 아직 독립적으로 동작합니다.
 서비스 간 연동(주문 시 재고 확인, 결제 완료 → 주문 상태 변경 → 배송 생성 등)은 06장(동기 호출·서킷 브레이커), 07장(이벤트)에서 붙입니다.
 
 ```
@@ -605,7 +612,30 @@ member와 같은 구조(독립 Gradle 프로젝트, `api`/`service`/`domain` 패
 | PATCH | `/api/v1/admin/orders/{orderId}/status` | 상태 변경 | `ADMIN` |
 
 상태 전이: `CREATED → PAID → SHIPPING → DELIVERED`, 취소는 `CREATED`·`PAID`에서만 (`→ CANCELLED`). 그 외 전이는 409.
-상품명·단가는 주문 시점의 스냅샷으로 저장합니다. (지금은 클라이언트 값을 그대로 쓰며, 06장에서 상품 서비스 조회로 검증)
+상품명·단가는 주문 시점의 스냅샷으로 저장합니다. (지금은 클라이언트 값을 그대로 저장)
+
+#### product 호출 (OpenFeign, 06.01)
+
+주문 생성 시 항목마다 product-service의 `GET /api/v1/products/{id}`를 호출해 확인합니다.
+
+| 상황 | 응답 |
+|---|---|
+| 없는 상품 (product가 404) | 400 `존재하지 않는 상품입니다` |
+| 판매 중지(`STOPPED`) 상품 | 409 `판매 중인 상품이 아닙니다` |
+| 재고 < 주문 수량 | 409 `재고가 부족합니다: 키보드 (재고 3, 주문 5)` |
+
+```kotlin
+@FeignClient(name = "product-service")   // Consul 서비스 이름 → LoadBalancer 가 인스턴스 선택
+interface ProductServiceClient {
+    @GetMapping("/api/v1/products/{productId}")
+    fun getProduct(@PathVariable productId: Long): ProductResponse
+}
+```
+
+- 인터페이스만 선언하면 Feign이 HTTP 호출 구현체를 만듭니다. (`@EnableFeignClients`, `order/client/`) 서비스 코드에는 URL·HTTP·디스커버리 로직이 없습니다.
+- 서비스끼리는 게이트웨이를 거치지 않고 직접 호출합니다. (JWT 검사 없음, 내부 통신)
+- 재고 **확인**만 하고 차감은 하지 않습니다. 여러 서비스에 걸친 변경은 10장 SAGA에서 다룹니다.
+- 알려진 문제: product가 죽으면 order가 Feign 기본 타임아웃(연결 10초, 읽기 60초)만큼 기다리고, 그동안 게이트웨이가 먼저 504(5초)를 반환합니다. 장애 전파와 서킷 브레이커는 06.03~06.05에서 다룹니다.
 
 ### payment (결제)
 
@@ -667,6 +697,6 @@ cd order && ./gradlew bootRun     # DB 기본 주소: localhost:5435/order (conf
 | 서비스 | DB (호스트 포트) | 마이그레이션 | 테스트 |
 |---|---|---|---|
 | product | `product` (5434) | V1 `products` | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404) |
-| order | `order` (5435) | V1 `orders`, `order_items` | `OrderTest`(생성 검증·상태 전이), `OrderControllerTest`(생성·내 주문·취소·관리자 전이, 401/404/409) |
+| order | `order` (5435) | V1 `orders`, `order_items` | `OrderTest`(생성 검증·상태 전이), `OrderControllerTest`(생성·내 주문·취소·관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
 | payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제) |
 | shipping | `shipping` (5437) | V1 `shipments` (주문 ID 유니크) | `ShipmentTest`(상태 전이), `ShipmentControllerTest`(생성·중복 409·발송·완료·고객 추적) |

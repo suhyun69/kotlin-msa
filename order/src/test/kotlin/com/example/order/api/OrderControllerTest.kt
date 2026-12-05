@@ -1,5 +1,6 @@
 package com.example.order.api
 
+import com.example.order.FakeProductService
 import com.example.order.TestcontainersConfiguration
 import com.example.order.domain.OrderRepository
 import io.kotest.core.spec.style.DescribeSpec
@@ -23,7 +24,13 @@ class OrderControllerTest(
     private val orderRepository: OrderRepository,
 ) : DescribeSpec({
 
-    beforeEach { orderRepository.deleteAll() }
+    beforeEach {
+        orderRepository.deleteAll()
+        // product-service(가짜)에 판매 중인 상품 등록
+        FakeProductService.clear()
+        FakeProductService.register(id = 1, name = "키보드", price = 50_000, stockQuantity = 10)
+        FakeProductService.register(id = 2, name = "마우스", price = 20_000, stockQuantity = 10)
+    }
 
     val request = CreateOrderRequest(
         items = listOf(
@@ -72,6 +79,39 @@ class OrderControllerTest(
                 contentType = MediaType.APPLICATION_JSON
                 content = jsonMapper.writeValueAsString(request.copy(items = emptyList()))
             }.andExpect { status { isBadRequest() } }
+        }
+
+        it("없는 상품을 주문하면 400 (product-service 가 404)") {
+            FakeProductService.clear()
+            mockMvc.post("/api/v1/orders") {
+                header("X-Member-Id", 7)
+                contentType = MediaType.APPLICATION_JSON
+                content = jsonMapper.writeValueAsString(request)
+            }.andExpect {
+                status { isBadRequest() }
+                jsonPath("$.detail") { value("존재하지 않는 상품입니다: 1") }
+            }
+        }
+
+        it("재고보다 많이 주문하면 409") {
+            FakeProductService.register(id = 1, name = "키보드", price = 50_000, stockQuantity = 1)
+            mockMvc.post("/api/v1/orders") {
+                header("X-Member-Id", 7)
+                contentType = MediaType.APPLICATION_JSON
+                content = jsonMapper.writeValueAsString(request) // 키보드 2개
+            }.andExpect {
+                status { isConflict() }
+                jsonPath("$.detail") { value("재고가 부족합니다: 키보드 (재고 1, 주문 2)") }
+            }
+        }
+
+        it("판매 중지된 상품은 409") {
+            FakeProductService.register(id = 2, name = "마우스", price = 20_000, stockQuantity = 10, status = "STOPPED")
+            mockMvc.post("/api/v1/orders") {
+                header("X-Member-Id", 7)
+                contentType = MediaType.APPLICATION_JSON
+                content = jsonMapper.writeValueAsString(request)
+            }.andExpect { status { isConflict() } }
         }
 
         it("X-Member-Id 헤더가 없으면(게이트웨이 우회) 401") {

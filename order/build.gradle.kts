@@ -28,6 +28,9 @@ dependencyManagement {
 	}
 }
 
+// MockWebServer3(테스트)는 OkHttp 5 필요 → Boot 관리 버전(4.x) 덮어쓰기
+extra["okhttp.version"] = "5.5.1"
+
 dependencies {
 	// Spring MVC, 내장 Tomcat, JSON(Jackson)
 	implementation("org.springframework.boot:spring-boot-starter-webmvc")
@@ -41,6 +44,10 @@ dependencies {
 	implementation("org.springframework.cloud:spring-cloud-starter-config")
 	// Spring Cloud Bus (Kafka): config-service 가 방송한 리프레시 이벤트를 받아 스스로 설정 갱신
 	implementation("org.springframework.cloud:spring-cloud-starter-bus-kafka")
+	// OpenFeign: 인터페이스 선언만으로 다른 서비스(product-service)를 호출하는 선언적 REST 클라이언트
+	implementation("org.springframework.cloud:spring-cloud-starter-openfeign")
+	// @FeignClient(name = "product-service") → Consul 에서 인스턴스를 찾아 로드밸런싱
+	implementation("org.springframework.cloud:spring-cloud-starter-loadbalancer")
 	// 코틀린 data class (역)직렬화용 Jackson 모듈 (Boot 4 = Jackson 3)
 	implementation("tools.jackson.module:jackson-module-kotlin")
 	implementation("org.jetbrains.kotlin:kotlin-reflect")
@@ -57,6 +64,8 @@ dependencies {
 	testImplementation("org.springframework.boot:spring-boot-testcontainers")
 	testImplementation("org.testcontainers:testcontainers-junit-jupiter")
 	testImplementation("org.testcontainers:testcontainers-postgresql")
+	// product-service 자리에 둘 가짜 HTTP 서버 (Feign 호출 검증)
+	testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.1")
 	testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")
 	// Kotest (JUnit5 플랫폼 위에서 동작) + Spring 연동
 	testImplementation("io.kotest:kotest-runner-junit5:$kotestVersion")
