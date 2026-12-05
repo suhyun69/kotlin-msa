@@ -48,6 +48,8 @@ dependencies {
 	implementation("org.springframework.cloud:spring-cloud-starter-openfeign")
 	// @FeignClient(name = "product-service") → Consul 에서 인스턴스를 찾아 로드밸런싱
 	implementation("org.springframework.cloud:spring-cloud-starter-loadbalancer")
+	// 서킷 브레이커: Spring Cloud Circuit Breaker 추상화 + Resilience4j 구현체 (Feign 호출을 감싼다)
+	implementation("org.springframework.cloud:spring-cloud-starter-circuitbreaker-resilience4j")
 	// 코틀린 data class (역)직렬화용 Jackson 모듈 (Boot 4 = Jackson 3)
 	implementation("tools.jackson.module:jackson-module-kotlin")
 	implementation("org.jetbrains.kotlin:kotlin-reflect")

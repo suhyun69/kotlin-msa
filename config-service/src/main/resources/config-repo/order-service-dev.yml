@@ -1,0 +1,14 @@
+# ============================================================
+# order-service dev 프로파일 (가장 높은 우선순위)
+# ============================================================
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # 공통 dev 노출(application-dev.yml) + 서킷 브레이커 상태·이벤트 조회
+        #   GET /actuator/circuitbreakers       → 서킷별 상태(CLOSED/OPEN/HALF_OPEN), 실패율
+        #   GET /actuator/circuitbreakerevents  → 최근 성공·실패·상태 전환 이벤트
+        include: health, info, refresh, busrefresh, circuitbreakers, circuitbreakerevents
+  # 서킷 상태를 /actuator/health 에 넣지 않는다 (기본값 false 유지):
+  # 넣으면 product 장애로 서킷이 OPEN 될 때 order 까지 DOWN → Consul 이 order 를 빼 버려 주문 조회까지 막힌다

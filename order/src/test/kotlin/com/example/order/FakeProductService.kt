@@ -5,6 +5,7 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 테스트용 가짜 product-service (MockWebServer).
@@ -15,9 +16,18 @@ object FakeProductService {
 
     private val products = ConcurrentHashMap<Long, String>()
 
+    /** true 면 모든 요청에 500 (장애 상황) */
+    @Volatile
+    var failing = false
+
+    /** 실제로 도착한 요청 수 (서킷 OPEN 시 요청이 오지 않는지 확인용) */
+    val hits = AtomicInteger()
+
     val server: MockWebServer = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
+                hits.incrementAndGet()
+                if (failing) return MockResponse.Builder().code(500).build()
                 val id = request.url.encodedPath.removePrefix("/api/v1/products/").toLongOrNull()
                 val body = id?.let { products[it] } ?: return MockResponse.Builder().code(404).build()
                 return MockResponse.Builder()
@@ -40,5 +50,9 @@ object FakeProductService {
         """.trimIndent()
     }
 
-    fun clear() = products.clear()
+    fun clear() {
+        products.clear()
+        failing = false
+        hits.set(0)
+    }
 }

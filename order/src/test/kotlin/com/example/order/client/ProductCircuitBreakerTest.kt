@@ -1,0 +1,94 @@
+package com.example.order.client
+
+import com.example.order.FakeProductService
+import com.example.order.TestcontainersConfiguration
+import com.example.order.api.CreateOrderRequest
+import com.example.order.api.OrderItemRequest
+import io.github.resilience4j.circuitbreaker.CircuitBreaker
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry
+import io.kotest.core.spec.style.DescribeSpec
+import io.kotest.matchers.shouldBe
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
+import org.springframework.context.annotation.Import
+import org.springframework.http.MediaType
+import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.post
+import tools.jackson.databind.json.JsonMapper
+
+/**
+ * 서킷 브레이커 통합 테스트: 가짜 product-service 를 장애(500) 상태로 만들고
+ * order 의 주문 생성이 어떻게 반응하는지 확인한다. (설정: config-repo/order-service.yml)
+ */
+@Import(TestcontainersConfiguration::class)
+@SpringBootTest
+@AutoConfigureMockMvc
+class ProductCircuitBreakerTest(
+    private val mockMvc: MockMvc,
+    private val jsonMapper: JsonMapper,
+    private val circuitBreakerRegistry: CircuitBreakerRegistry,
+) : DescribeSpec({
+
+    val circuitBreaker = { circuitBreakerRegistry.circuitBreaker("product-service") }
+
+    beforeEach {
+        FakeProductService.clear()
+        FakeProductService.register(id = 1, name = "키보드", price = 50_000, stockQuantity = 10)
+        circuitBreaker().reset() // 테스트마다 CLOSED, 기록 초기화
+    }
+
+    fun order(productId: Long = 1) = mockMvc.post("/api/v1/orders") {
+        header("X-Member-Id", 7)
+        contentType = MediaType.APPLICATION_JSON
+        content = jsonMapper.writeValueAsString(
+            CreateOrderRequest(
+                items = listOf(OrderItemRequest(productId = productId, productName = "키보드", unitPrice = 50_000, quantity = 1)),
+                receiverName = "홍길동",
+                receiverPhone = "010-1234-5678",
+                address = "서울시 강남구",
+            ),
+        )
+    }
+
+    describe("product-service 서킷 브레이커") {
+        it("Feign 클라이언트 이름(product-service)으로 서킷이 만들어지고, 정상 호출은 CLOSED 를 유지한다") {
+            order().andExpect { status { isCreated() } }
+            circuitBreaker().state shouldBe CircuitBreaker.State.CLOSED
+            circuitBreaker().metrics.numberOfSuccessfulCalls shouldBe 1
+        }
+
+        it("장애(500)가 이어지면 10번째 호출에서 OPEN, 이후에는 product 를 호출하지 않고 즉시 503") {
+            FakeProductService.failing = true
+
+            repeat(10) { order().andExpect { status { isServiceUnavailable() } } }
+            circuitBreaker().state shouldBe CircuitBreaker.State.OPEN
+            FakeProductService.hits.get() shouldBe 10
+
+            // OPEN: 네트워크 요청 없이 로컬에서 바로 실패 (CallNotPermittedException)
+            order().andExpect {
+                status { isServiceUnavailable() }
+                jsonPath("$.detail") { value("상품 서비스 장애로 주문할 수 없습니다. 잠시 후 다시 시도하세요. (서킷 OPEN)") }
+            }
+            FakeProductService.hits.get() shouldBe 10
+        }
+
+        it("HALF_OPEN 에서 시험 호출 3번이 성공하면 다시 CLOSED") {
+            FakeProductService.failing = true
+            repeat(10) { order() }
+            circuitBreaker().state shouldBe CircuitBreaker.State.OPEN
+
+            // 장애 복구 + 대기 시간(5초) 경과를 흉내 내 HALF_OPEN 으로 전환
+            FakeProductService.failing = false
+            circuitBreaker().transitionToHalfOpenState()
+
+            repeat(3) { order().andExpect { status { isCreated() } } }
+            circuitBreaker().state shouldBe CircuitBreaker.State.CLOSED
+        }
+
+        it("없는 상품(404)은 장애가 아니므로 아무리 많아도 서킷이 열리지 않는다") {
+            repeat(12) { order(productId = 999).andExpect { status { isBadRequest() } } }
+            circuitBreaker().state shouldBe CircuitBreaker.State.CLOSED
+            circuitBreaker().metrics.numberOfFailedCalls shouldBe 0
+        }
+    }
+})

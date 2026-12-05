@@ -11,3 +11,39 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5435/order}
     username: ${DB_USERNAME:order}
     password: ${DB_PASSWORD:order}
+  cloud:
+    openfeign:
+      # Feign 호출을 Spring Cloud Circuit Breaker(Resilience4j)로 감싼다 (책의 feign.circuitbreaker.enabled 는 옛 키)
+      circuitbreaker:
+        enabled: true
+      client:
+        config:
+          # @FeignClient(name = "product-service") 전용 타임아웃 (기본값 연결 10초·읽기 60초는 게이트웨이 5초보다 길다)
+          product-service:
+            connect-timeout: 1000 # ms
+            read-timeout: 2000 # ms
+
+# --- Resilience4j (wikidocs 06.04) ---
+# 서킷 이름 = Feign 클라이언트 name (FeignCircuitBreakerConfig 의 CircuitBreakerNameResolver)
+resilience4j:
+  circuitbreaker:
+    instances:
+      product-service:
+        # --- 서킷을 OPEN 으로 전환할 조건 ---
+        sliding-window-type: COUNT_BASED # 최근 호출 '횟수' 기반으로 실패율 계산
+        sliding-window-size: 10 # 최근 10번의 호출을 샘플링
+        minimum-number-of-calls: 10 # 최소 10번은 호출된 뒤에 실패율을 판단 (기본 100)
+        failure-rate-threshold: 50 # 그중 50%(5번) 이상 실패하면 OPEN
+        # --- OPEN 상태 ---
+        wait-duration-in-open-state: 5s # 5초간 호출을 즉시 차단(CallNotPermittedException) 후 HALF_OPEN
+        # --- HALF_OPEN 상태 ---
+        permitted-number-of-calls-in-half-open-state: 3 # 3번의 시험 호출로 복구 여부 판단
+        # 4xx(없는 상품 404 등)는 상품 서비스 장애가 아니므로 실패율에 넣지 않는다
+        ignore-exceptions:
+          - feign.FeignException$FeignClientException
+  timelimiter:
+    instances:
+      product-service:
+        # Spring Cloud Circuit Breaker 는 호출마다 TimeLimiter 도 건다 (기본 1초).
+        # Feign 타임아웃(연결 1초 + 읽기 2초)보다 길게, 게이트웨이 응답 타임아웃(5초)보다 짧게
+        timeout-duration: 3s
