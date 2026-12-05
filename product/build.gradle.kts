@@ -41,6 +41,8 @@ dependencies {
 	implementation("org.springframework.cloud:spring-cloud-starter-config")
 	// Spring Cloud Bus (Kafka): config-service 가 방송한 리프레시 이벤트를 받아 스스로 설정 갱신
 	implementation("org.springframework.cloud:spring-cloud-starter-bus-kafka")
+	// Spring Kafka: 주문 SAGA 이벤트 구독·발행 (10.05)
+	implementation("org.springframework.boot:spring-boot-starter-kafka")
 	// 코틀린 data class (역)직렬화용 Jackson 모듈 (Boot 4 = Jackson 3)
 	implementation("tools.jackson.module:jackson-module-kotlin")
 	implementation("org.jetbrains.kotlin:kotlin-reflect")
@@ -57,6 +59,7 @@ dependencies {
 	testImplementation("org.springframework.boot:spring-boot-testcontainers")
 	testImplementation("org.testcontainers:testcontainers-junit-jupiter")
 	testImplementation("org.testcontainers:testcontainers-postgresql")
+	testImplementation("org.testcontainers:testcontainers-kafka")
 	testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")
 	// Kotest (JUnit5 플랫폼 위에서 동작) + Spring 연동
 	testImplementation("io.kotest:kotest-runner-junit5:$kotestVersion")

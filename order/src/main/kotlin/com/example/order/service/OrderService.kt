@@ -83,6 +83,25 @@ class OrderService(
     }
 
     /**
+     * 주문 SAGA 마지막 단계: 재고 차감 성공 → 주문 확정 (wikidocs 10.05)
+     * 책의 CONFIRMED 대신 기존 PAID 로 바꾼다 → OrderPaidEvent 로 shipping 이 배송을 만든다 (07장 흐름 그대로).
+     *
+     * 멱등성: 이미 확정(PAID 이후)이면 false (같은 이벤트가 다시 옴).
+     * 취소된 주문이면 IllegalStateException → 재시도 후 DLT. (SAGA 도중 고객이 취소한 경우: 결제·재고가 남으므로 수동 확인 필요)
+     */
+    fun confirmOrderForSaga(orderId: Long): Boolean {
+        val order = orderRepository.findByIdOrNull(orderId) ?: throw notFound(orderId)
+        return when (order.status) {
+            OrderStatus.CREATED -> {
+                changeStatus(ChangeOrderStatusCommand(orderId, OrderStatus.PAID))
+                true
+            }
+            OrderStatus.CANCELLED -> throw IllegalStateException("이미 취소된 주문의 재고가 차감되었습니다: $orderId (결제·재고 수동 확인 필요)")
+            else -> false
+        }
+    }
+
+    /**
      * SAGA 보상: 다른 서비스의 실패(재고 차감 실패 등)로 주문을 취소한다. (wikidocs 10.04)
      * 멱등성: 이미 취소된 주문이면 건너뛴다 (같은 실패 이벤트가 다시 올 수 있음).
      * 배송이 시작된 주문 등 취소할 수 없으면 IllegalStateException → 재시도 후 DLT (사람이 확인)

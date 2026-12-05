@@ -10,13 +10,13 @@
 |---|---|---|---|
 | gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 05절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시, 프로파일) |
 | member | [`member/`](member) | 회원 API | 05장 05절 (역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
-| product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 독립 서비스 (연동은 06·07장) |
-| order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 10장 04절 (SAGA 보상: 재고 차감 실패 시 주문 취소, CQRS 명령·조회 모델 분리 + 이벤트 프로젝터로 동기화, Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 결제 완료 이벤트 발행: Spring Kafka `KafkaTemplate`) |
-| payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 10장 04절 (SAGA 보상: 재고 차감 실패 시 결제 취소) |
+| product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 10장 05절 (SAGA: 결제 완료 이벤트로 재고 차감, 성공/실패 이벤트 발행) |
+| order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 10장 05절 (SAGA: 주문 생성 이벤트로 시작 → 재고 차감 성공 시 확정·결제 거절/재고 실패 시 취소, CQRS 명령·조회 모델 분리 + 이벤트 프로젝터로 동기화, Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 결제 완료 이벤트 발행: Spring Kafka `KafkaTemplate`) |
+| payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 10장 05절 (SAGA: 주문 생성 이벤트로 자동 결제 → 결제 완료/실패 이벤트, 보상: 재고 차감 실패 시 결제 취소) |
 | shipping | [`shipping/`](shipping) | 배송 API (발송·배송 완료·추적) + 결제 완료 이벤트로 배송 자동 생성 | 08장 04절 (`@KafkaListener` 구독, 멱등성, 재시도·DLT) |
 | config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) + 설정 변경 감지·Bus 방송, 프로파일별 설정 | 05장 05절 |
 | consul | `docker-compose.yml` | 서비스 디스커버리 (HashiCorp Consul) | 05장 02절 |
-| kafka | `docker-compose.yml` | 메시지 브로커 (Spring Cloud Bus 전파 + 주문 이벤트, KRaft 단일 노드) | 05장 04절, 08장 04절 |
+| kafka | `docker-compose.yml` | 메시지 브로커 (Spring Cloud Bus 전파 + 주문 이벤트·SAGA, KRaft 단일 노드) | 05장 04절, 08장 04절, 10장 05절 |
 
 ```
                     config-service :8888 ── ⓪ 기동 시 설정 제공 ──┬───────────────────┐
@@ -35,8 +35,11 @@
 이벤트 (08.04): order ─(PAID 시 KafkaTemplate, 키=orderId)─▶ kafka: ecommerce.orders.paid (파티션 3) ─(그룹 shipping-service-group)─▶ shipping (@KafkaListener → 배송 READY 생성)
                처리 실패 시 총 3번 시도 → ecommerce.orders.paid.dlt (DLT)
 CQRS (09.04):  order ─(생성·상태 변경)─▶ ecommerce.orders.created / ecommerce.orders.status-changed ─(그룹 order-projection-group)─▶ order 프로젝터 → order_summaries
-SAGA 보상 (10.04): (product, 10.05) ─▶ ecommerce.stock.decrease.failed ─┬─(payment-compensation-group)─▶ payment: 결제 취소(환불)
-                                                                     └─(order-compensation-group)───▶ order: 주문 취소 (사유 기록)
+SAGA (10.05): order ─▶ ecommerce.orders.created ─(payment-group)─▶ payment: 결제 ─┬─▶ ecommerce.payments.completed ─(product-group)─▶ product: 재고 차감
+                                                                                └─▶ ecommerce.payments.failed ─▶ order: 주문 취소
+              product ─┬─▶ ecommerce.stock.decreased ─(order-group)─▶ order: 주문 확정(PAID) ─▶ ecommerce.orders.paid ─▶ shipping: 배송 READY
+                       └─▶ ecommerce.stock.decrease.failed ─┬─(payment-compensation-group)─▶ payment: 결제 취소(환불)   (보상, 10.04)
+                                                            └─(order-compensation-group)───▶ order: 주문 취소 (사유 기록)
 설정 변경 시: config-repo 파일 수정 ─▶ config-service(파일 감시) ─▶ kafka :9094 (springCloudBus 토픽) ─▶ 모든 서비스 자동 리프레시
 ```
 
@@ -163,6 +166,7 @@ kotlin-msa/
 | [09.04](https://wikidocs.net/298500) | 쓰기 → 읽기 동기화: 듀얼 라이트 대신 이벤트(생성·상태 변경) + 프로젝터(`@KafkaListener`) | order |
 | 10.01~10.03 | SAGA 패턴, 코레오그래피 vs 오케스트레이션 | 개념 절 (코레오그래피 방식으로 진행) |
 | [10.04](https://wikidocs.net/298534) | 보상 트랜잭션: 재고 차감 실패 이벤트 → 결제 취소(payment) · 주문 취소(order), 멱등성 | order, payment |
+| [10.05](https://wikidocs.net/298609) | 코레오그래피 SAGA 전체 파이프라인: 주문 생성 → 결제 → 재고 차감 → 주문 확정 (+ 결제 거절 경로) | order, payment, product |
 
 ## 빠른 시작
 
@@ -328,6 +332,16 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 환불 멱등성 | `REFUNDED`면 건너뜀 | 승인 결제가 없고 취소된 결제만 있으면 건너뜀, 결제가 아예 없으면 예외 → 재시도 후 DLT | 결제 완료 뒤에만 오는 이벤트라, 결제가 없다면 사람이 확인해야 할 이상 상황 |
 | 주문 취소 사유 | `order.cancel(reason)` (저장 방식은 생략) | `orders.cancel_reason` 컬럼(V4) + 상세 응답 `cancelReason`. 이미 취소면 건너뜀 (첫 사유 유지) | 왜 취소됐는지 고객·운영자가 볼 수 있게 |
 | 보상 이벤트 클래스 | 공통 모듈 또는 각 서비스 | payment·order가 각자 필요한 필드만 (`saga/StockDecreaseFailedEvent`) | 공유 라이브러리를 두지 않음 (07장과 같은 원칙) |
+| 주문 확정 상태 (10.05) | `CONFIRMED` (새 상태) | 기존 `PAID`로 전이 → `OrderPaidEvent`로 배송 생성 | 결제·재고가 모두 끝난 시점이 곧 기존 '결제 완료'. 상태를 늘리면 배송·목록·관리자 전이를 모두 고쳐야 함 |
+| 결제 거절 | (다루지 않음, 결제는 항상 성공 가정) | `PaymentFailedEvent` → `ecommerce.payments.failed` → order가 사유와 함께 취소 | 모의 PG도 한도 초과로 거절함. 거절 시 주문이 `CREATED`에 영영 머묾 |
+| 결제 수단·금액 | 이벤트에서 꺼냄 (예시 값) | 금액은 주문 총액, 수단은 `CARD`로 가정 | 주문에 결제 수단이 없음 |
+| 재고 차감 범위 | 상품 하나(`productId`, `quantity`) | 주문의 모든 항목을 **전부 아니면 전무**로 (하나라도 부족하면 아무것도 차감 안 함) | 주문은 여러 상품. 일부만 차감되면 되돌리기가 복잡 |
+| 재고 동시성 | (언급 없음) | 상품을 `SELECT ... FOR UPDATE`로 id 순서대로 잠금 | 같은 상품을 동시에 사는 주문이 재고를 넘겨 차감하지 않게. 순서를 맞춰 교착 방지 |
+| 재고 차감 멱등성 | (언급 없음) | `stock_deductions`(주문 ID 기본 키, V2)에 결과를 같은 트랜잭션으로 기록, 있으면 건너뜀 | 같은 결제 완료 이벤트가 다시 오면 재고가 두 번 빠짐 |
+| 결제 멱등성 | (언급 없음) | 이 주문의 결제 기록(승인·실패)이 있으면 건너뜀 | 같은 주문 생성 이벤트로 두 번 결제하지 않게 |
+| 재고 부족 처리 | 예외 → 실패 이벤트 | 예외 대신 실패 이벤트로 정상 종료 (재시도 안 함). 시스템 장애(DB 등)만 재시도 → DLT | 재고 부족은 재시도해도 결과가 같은 비즈니스 실패 |
+| `payment-group` 시작 위치 | (기본값) | `auto.offset.reset=latest` | `ecommerce.orders.created`에는 09.04부터 쌓인 옛 주문 이벤트가 있음. 처음 배포 때 이것들을 결제하면 안 됨 |
+| 수동 결제·상태 변경 API | (SAGA로 대체) | 그대로 둠 (운영자 개입·테스트용) | SAGA가 멈췄을 때(DLT 등) 사람이 마무리할 수단 |
 | 컨트롤러 | "분리할 수도 있다" | `OrderCommandController`(POST·PATCH) / `OrderQueryController`(GET)로 분리 | 같은 경로(`/api/v1/orders`), 메서드로 역할 구분 |
 | 이벤트 클래스 위치 | 공통 모듈 또는 각 서비스 | 구독하는 서비스(`shipping/event/OrderPaidEvent`)에 필요한 필드만 정의 | 서비스 간 공유 라이브러리 결합을 피함 (JSON으로 주고받음) |
 | DB 공통 설정 | 서비스마다 반복 | JPA·Flyway 설정은 `application.yml`, prod DB 접속 정보(`${DB_URL}` 등)는 `application-prod.yml`에 한 번만 | DB를 쓰는 서비스가 5개로 늘어 중복 제거 |
@@ -673,7 +687,11 @@ member와 같은 구조(독립 Gradle 프로젝트, `api`/`service`/`domain` 패
 | PATCH | `/api/v1/admin/products/{productId}/stock` | 재고 수량 변경 | `ADMIN` |
 | PATCH | `/api/v1/admin/products/{productId}/status` | 판매 상태 변경 (`ON_SALE` / `STOPPED`) | `ADMIN` |
 
-- 도메인에 `decreaseStock`/`increaseStock`(재고 차감·복구)을 미리 두었습니다. 주문 연동 시 사용합니다.
+- **주문 SAGA 재고 차감 (10.05):** `ecommerce.payments.completed`를 구독(`product-group`)해 주문의 모든 상품 재고를 차감합니다. (`saga/StockSagaConsumer` → `service/StockService`)
+  - 상품들을 `SELECT ... FOR UPDATE`(id 순)로 잠그고, **모든 항목을 먼저 확인한 뒤** 한꺼번에 차감합니다. 하나라도 재고 부족·판매 중지·없는 상품이면 아무것도 차감하지 않습니다.
+  - 성공 → `ecommerce.stock.decreased` `{orderId, memberId}`, 실패 → `ecommerce.stock.decrease.failed` `{orderId, memberId, reason, orderLines}` (토픽 둘 다 product가 만듦, 파티션 3)
+  - 처리 결과를 `stock_deductions`에 같은 트랜잭션으로 기록해, 같은 이벤트가 다시 오면 건너뜁니다. (주문 ID가 기본 키라 동시에 와도 하나만 커밋)
+  - 재고 부족은 실패 이벤트로 끝내고(재시도 안 함), DB 장애 같은 예외만 재시도 후 `ecommerce.payments.completed.dlt`
 
 ### order (주문)
 
@@ -759,12 +777,48 @@ docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-se
 
 - 남은 과제: 커밋 후 Kafka 전송이 실패하면 읽기 모델이 그 변경을 영영 못 받습니다. (결제 완료 이벤트와 같은 문제) → 11장 트랜잭셔널 아웃박스
 
+#### 주문 SAGA 전체 흐름 (코레오그래피, 10.05)
+
+주문 생성부터 확정까지를 세 서비스가 이벤트로 이어 갑니다. 각 단계는 자기 DB의 로컬 트랜잭션이고, 커밋 후 다음 단계의 이벤트를 발행합니다. (모든 키 = orderId, 파티션 3)
+
+```
+① order:   POST /api/v1/orders → CREATED ─▶ ecommerce.orders.created
+② payment (payment-group):  결제(CARD, 주문 총액) ─┬─ 승인 ─▶ ecommerce.payments.completed {orderId, memberId, amount, orderLines}
+                                                   └─ 거절 ─▶ ecommerce.payments.failed {orderId, memberId, reason} ─▶ order: CANCELLED (사유)
+③ product (product-group):  모든 항목 재고 차감 ─┬─ 성공 ─▶ ecommerce.stock.decreased {orderId, memberId}
+                                                 └─ 실패 ─▶ ecommerce.stock.decrease.failed ─▶ 보상: 결제 취소 + 주문 취소 (아래 10.04)
+④ order (order-group):  CREATED → PAID ─▶ ecommerce.orders.paid ─▶ shipping: 배송 READY (07장 흐름 그대로)
+```
+
+| 결과 | 주문 | 결제 | 재고 | 배송 |
+|---|---|---|---|---|
+| 정상 | `PAID` | `APPROVED` | 차감 | `READY` |
+| 결제 거절 (한도 초과 등) | `CANCELLED` (PG 거절 사유) | `FAILED` | 그대로 | 없음 |
+| 재고 부족·판매 중지 | `CANCELLED` (재고 사유) | `CANCELLED` (환불) | 그대로 | 없음 |
+
+- 클라이언트는 주문만 만들면 됩니다. 결제·확정은 비동기로 이어지므로, 주문 직후에는 `CREATED`이고 잠시 뒤 `PAID`(또는 `CANCELLED`)가 됩니다. (**최종 일관성**)
+- 모든 단계가 **멱등**합니다: 결제는 이 주문의 결제 기록이 있으면, 재고는 `stock_deductions` 기록이 있으면, 확정은 이미 `PAID` 이후면 건너뜁니다.
+- 확정 이벤트가 왔는데 주문이 이미 취소됐으면(SAGA 도중 고객이 취소) 확정하지 않고 재시도 후 `ecommerce.stock.decreased.dlt`로 보냅니다. 결제·재고가 남아 있으므로 사람이 확인해야 합니다.
+- 남은 과제
+  - 각 단계의 "DB 커밋 후 Kafka 전송"이 실패하면 SAGA가 그 자리에서 멈춥니다. → 11장 트랜잭셔널 아웃박스
+  - `PAID` 주문을 고객이 취소해도 환불·재고 복구·배송 취소는 자동으로 일어나지 않습니다. (취소 SAGA는 다루지 않음)
+  - 흐름 전체가 코드 여러 곳에 흩어져 있어 한눈에 보기 어렵습니다. (코레오그래피의 단점, 오케스트레이션과 비교는 10.02~10.03)
+
+```bash
+# 정상: 재고 3개짜리 상품을 2개 주문 → 잠시 뒤 PAID, 결제 APPROVED, 재고 1, 배송 READY
+# 재고 부족: 같은 상품을 다시 2개 주문 → CANCELLED (재고가 부족합니다: 상품 3, 재고 1, 요청 2), 결제 CANCELLED
+# 결제 거절: 1,000만 원 넘는 주문 → CANCELLED (1회 결제 한도(10000000원)를 초과했습니다.), 결제 FAILED
+make logs s=payment   # → OrderCreatedEvent received ... / PaymentCompletedEvent sent to ecommerce.payments.completed
+make logs s=product   # → PaymentCompletedEvent received ... / Stock decreased for orderId: 17
+docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group product-group
+```
+
 #### SAGA 보상: 재고 차감 실패 → 주문 취소 (10.04)
 
 여러 서비스에 걸친 주문 처리(주문 → 결제 → 재고 차감)는 한 트랜잭션으로 묶을 수 없으므로, 각 서비스가 로컬 트랜잭션을 차례로 실행하고(SAGA) 중간에 실패하면 앞 단계를 **보상 트랜잭션**으로 되돌립니다. 이 프로젝트는 중앙 지휘자 없이 이벤트로 협업하는 **코레오그래피** 방식입니다.
 
 ```
-(10.05) product: 재고 차감 실패 ─▶ ecommerce.stock.decrease.failed  {orderId, memberId, reason, orderLines}
+product: 재고 차감 실패 ─▶ ecommerce.stock.decrease.failed  {orderId, memberId, reason, orderLines}
     ├─ payment (payment-compensation-group): 승인된 결제 취소(환불)
     └─ order   (order-compensation-group):   주문 CANCELLED + 취소 사유 ─▶ 상태 변경 이벤트 ─▶ 목록(읽기 모델)도 취소
 ```
@@ -772,7 +826,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-se
 - 두 서비스는 같은 이벤트를 **다른 컨슈머 그룹**으로 각자 받습니다. 서로를 모르고, 누구도 "취소하라"고 명령하지 않습니다.
 - 보상은 반드시 **멱등**해야 합니다. (같은 실패 이벤트가 여러 번 올 수 있음) 이미 취소된 주문·환불된 결제는 건너뜁니다.
 - 보상이 실패하면(PG 장애, 배송이 시작돼 취소 불가 등) 예외를 던져 재시도하고, 끝내 실패하면 `ecommerce.stock.decrease.failed.dlt`에 남겨 사람이 처리합니다. 로그만 남기고 삼키면 돈은 나갔는데 주문만 취소되는 불일치가 조용히 남습니다.
-- 실패 이벤트를 발행하는 product 쪽과 정방향 흐름(주문 생성 → 결제 → 재고 차감 → 확정)은 10.05에서 연결합니다. 지금은 이벤트를 직접 넣어 확인합니다.
+- 실패 이벤트는 10.05부터 product가 발행합니다. 아래처럼 직접 넣어 보상만 따로 확인할 수도 있습니다.
 
 ```bash
 # 재고 차감 실패를 흉내 내기 (주문 16, 결제 승인 상태에서)
@@ -830,7 +884,7 @@ interface ProductServiceClient {
 
 - 인터페이스만 선언하면 Feign이 HTTP 호출 구현체를 만듭니다. (`@EnableFeignClients`, `order/client/`) 서비스 코드에는 URL·HTTP·디스커버리 로직이 없습니다.
 - 서비스끼리는 게이트웨이를 거치지 않고 직접 호출합니다. (JWT 검사 없음, 내부 통신)
-- 재고 **확인**만 하고 차감은 하지 않습니다. 여러 서비스에 걸친 변경은 10장 SAGA에서 다룹니다.
+- 여기서는 재고 **확인**만 합니다. 실제 차감은 결제 뒤 SAGA의 product 단계에서 합니다. (10.05)
 - 06.01 시점의 문제: product가 죽으면 order가 Feign 기본 타임아웃(연결 10초, 읽기 60초)만큼 기다리고, 그동안 게이트웨이가 먼저 504(5초)를 반환했습니다. → 06.04의 타임아웃·서킷 브레이커로 해결
 
 #### 서킷 브레이커 (Resilience4j, 06.04)
@@ -899,6 +953,8 @@ OrderService ─▶ [서킷 브레이커 + TimeLimiter 4초 ─▶ (Retry 최대
 
 - 외부 PG는 `PaymentGateway` 인터페이스로 추상화하고, 학습용 `MockPaymentGateway`가 즉시 승인합니다. 1회 한도(1,000만 원)를 넘으면 거절되어 `FAILED` 이력이 남습니다.
 - 같은 주문에 승인된 결제는 하나만 허용합니다. (서비스 검사 409 + DB 부분 유니크 인덱스 `WHERE status = 'APPROVED'`로 동시 요청도 차단) 실패·취소 후에는 다시 결제할 수 있습니다.
+- **주문 SAGA 결제 (10.05):** `ecommerce.orders.created`를 구독(`payment-group`)해 주문 총액을 `CARD`로 결제합니다. 승인 → `ecommerce.payments.completed`(차감할 상품·수량 포함), 거절 → `FAILED` 기록 + `ecommerce.payments.failed`. 이 주문의 결제 기록이 이미 있으면 건너뜁니다. (`saga/PaymentSagaConsumer`, `PaymentService.payForOrder`)
+- 위 결제 API는 운영자 개입·테스트용으로 남겨 두었습니다. SAGA가 이미 결제한 주문에 다시 요청하면 409입니다.
 - **SAGA 보상 (10.04):** `ecommerce.stock.decrease.failed`를 구독(`payment-compensation-group`)해, 그 주문의 승인된 결제를 PG 취소 후 `CANCELLED`로 바꿉니다. 이미 환불됐으면 건너뛰고, 결제가 없으면 재시도 후 DLT. (`saga/PaymentCompensationConsumer`, 위 order 절의 흐름도 참고)
 
 ### shipping (배송)
@@ -975,11 +1031,10 @@ curl -G $G/api/v1/products --data-urlencode 'keyword=키보드'          # 토�
 curl -X POST $G/api/v1/orders -H "$J" -H "Authorization: Bearer $TOKEN" \
   -d '{"items":[{"productId":1,"productName":"기계식 키보드","unitPrice":89000,"quantity":2}],"receiverName":"홍길동","receiverPhone":"010-1234-5678","address":"서울"}'
 # → 201, Location: /api/v1/orders/1, {"id":1}
-curl -X PATCH $G/api/v1/orders/1/shipping-info -H "$J" -H "Authorization: Bearer $TOKEN" \
-  -d '{"receiverName":"홍길동","receiverPhone":"010-1234-5678","address":"부산"}'      # 204 (결제 전에만)
-curl -X POST $G/api/v1/payments -H "$J" -H "Authorization: Bearer $TOKEN" -d '{"orderId":1,"amount":178000,"method":"CARD"}'
-curl -X PATCH $G/api/v1/admin/orders/1/status -H "$J" -H "Authorization: Bearer $ADMIN" -d '{"status":"PAID"}'
-# → 결제 완료 이벤트로 배송이 자동 생성됨 (READY)
+# 배송지 변경은 결제 전(CREATED)에만 가능 → SAGA 가 빨리 끝나면 409. (PATCH /api/v1/orders/{id}/shipping-info)
+# → SAGA: 결제(자동) → 재고 차감 → 주문 PAID → 배송 READY 가 이어서 일어남 (10.05)
+curl $G/api/v1/orders/1 -H "Authorization: Bearer $TOKEN"              # 잠시 뒤 status: PAID
+curl "$G/api/v1/payments?orderId=1" -H "Authorization: Bearer $TOKEN"  # APPROVED
 curl -X POST $G/api/v1/admin/shipments/1/ship -H "$J" -H "Authorization: Bearer $ADMIN" -d '{"carrier":"CJ대한통운","trackingNumber":"123456789"}'
 curl "$G/api/v1/shipments?orderId=1" -H "Authorization: Bearer $TOKEN"   # 배송 추적
 ```
@@ -996,7 +1051,7 @@ cd order && ./gradlew bootRun     # DB 기본 주소: localhost:5435/order (conf
 
 | 서비스 | DB (호스트 포트) | 마이그레이션 | 테스트 |
 |---|---|---|---|
-| product | `product` (5434) | V1 `products` | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404) |
-| order | `order` (5435) | V1 `orders`, `order_items` / V2 `order_summaries` (읽기 모델, 기존 주문 이관) / V3 읽기 모델 재동기화 / V4 `cancel_reason` | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문 목록은 읽기 모델에서 최신순·요약 필드만, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `OrderCompensationTest`(재고 차감 실패 이벤트 → 주문 취소·사유·목록 반영, PAID 주문도 취소, 중복 이벤트는 첫 사유 유지), `OrderProjectorTest`(주문 생성 → 잠시 뒤 목록에 요약, 결제 → 취소가 차례로 반영, 상태 변경이 생성보다 먼저 와도 재시도로 반영, 중복 생성은 하나만, 끝내 없는 주문은 DLT), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
-| payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제), `PaymentCompensationTest`(Testcontainers Kafka: 재고 차감 실패 이벤트 → 승인 결제 취소, 중복 이벤트는 한 번만, 결제 없는 주문은 DLT) |
+| product | `product` (5434) | V1 `products` / V2 `stock_deductions` (재고 차감 멱등성) | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404), `StockSagaTest`(Testcontainers Kafka: 결제 완료 이벤트 → 여러 상품 재고 차감·성공 이벤트, 하나라도 부족하면 아무것도 차감 안 하고 실패 이벤트(사유), 판매 중지·없는 상품도 실패 이벤트, 중복 이벤트는 한 번만 차감) |
+| order | `order` (5435) | V1 `orders`, `order_items` / V2 `order_summaries` (읽기 모델, 기존 주문 이관) / V3 읽기 모델 재동기화 / V4 `cancel_reason` | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문 목록은 읽기 모델에서 최신순·요약 필드만, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `OrderCompensationTest`(재고 차감 실패 이벤트 → 주문 취소·사유·목록 반영, PAID 주문도 취소, 중복 이벤트는 첫 사유 유지), `OrderSagaTest`(재고 차감 성공 → PAID·배송용 결제 완료 이벤트·목록 반영, 중복 이벤트는 한 번만 확정, 취소된 주문은 DLT, 결제 거절 → 사유와 함께 취소), `OrderProjectorTest`(주문 생성 → 잠시 뒤 목록에 요약, 결제 → 취소가 차례로 반영, 상태 변경이 생성보다 먼저 와도 재시도로 반영, 중복 생성은 하나만, 끝내 없는 주문은 DLT), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
+| payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제), `PaymentCompensationTest`(Testcontainers Kafka: 재고 차감 실패 이벤트 → 승인 결제 취소, 중복 이벤트는 한 번만, 결제 없는 주문은 DLT), `PaymentSagaTest`(주문 생성 이벤트 → 승인·결제 완료 이벤트(상품·수량 포함), 한도 초과 → `FAILED`·결제 실패 이벤트, 중복 이벤트는 한 번만 결제) |
 | shipping | `shipping` (5437) | V1 `shipments` (주문 ID 유니크) | `ShipmentTest`(상태 전이), `ShipmentControllerTest`(생성·중복 409·발송·완료·고객 추적), `ShippingEventConsumerTest`(Testcontainers Kafka에 일반 `KafkaProducer`로 키 + JSON 발행 → 배송 `READY` 생성, 중복 이벤트는 하나만, 처리 실패는 3번 시도 후 DLT(실패 원인 헤더)·다음 메시지 정상 처리, 깨진 JSON은 원본 그대로 DLT) |

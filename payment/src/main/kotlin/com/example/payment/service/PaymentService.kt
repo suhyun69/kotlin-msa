@@ -5,11 +5,16 @@ import com.example.payment.api.PaymentResponse
 import com.example.payment.api.toResponse
 import com.example.payment.domain.Payment
 import com.example.payment.domain.PaymentRepository
+import com.example.payment.domain.PaymentMethod
 import com.example.payment.domain.PaymentStatus
+import com.example.payment.saga.OrderCreatedEvent
+import com.example.payment.saga.PaymentCompletedEvent
+import com.example.payment.saga.PaymentFailedEvent
 import com.example.payment.gateway.PaymentDeclinedException
 import com.example.payment.gateway.PaymentGateway
 import jakarta.persistence.EntityNotFoundException
 import org.slf4j.LoggerFactory
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 
@@ -18,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional
 class PaymentService(
     private val paymentRepository: PaymentRepository,
     private val paymentGateway: PaymentGateway,
+    private val eventPublisher: ApplicationEventPublisher, // SAGA 이벤트 (커밋 후 Kafka 로)
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -39,6 +45,33 @@ class PaymentService(
             Payment.failed(request.orderId, memberId, request.amount, request.method, e.message ?: "결제 거절")
         }
         return paymentRepository.save(payment).toResponse()
+    }
+
+    /**
+     * 주문 SAGA 2단계: 주문 생성 이벤트로 결제한다. (wikidocs 10.05)
+     * 승인 → PaymentCompletedEvent (product 가 재고 차감), 거절 → PaymentFailedEvent (order 가 주문 취소)
+     *
+     * 결제 수단은 주문에 없어 카드(CARD)로 가정한다. (모의 PG: 한도 1,000만 원 초과 시 거절)
+     * 멱등성: 이 주문의 결제 기록(승인·실패)이 이미 있으면 같은 이벤트가 다시 온 것이므로 건너뛴다.
+     */
+    @Transactional
+    fun payForOrder(event: OrderCreatedEvent) {
+        if (paymentRepository.existsByOrderId(event.orderId)) {
+            log.warn("Payment for orderId {} already processed. Skipping.", event.orderId)
+            return
+        }
+        val method = PaymentMethod.CARD
+        try {
+            val paymentKey = paymentGateway.approve(event.orderId, event.totalAmount, method)
+            paymentRepository.save(Payment.approved(event.orderId, event.memberId, event.totalAmount, method, paymentKey))
+            eventPublisher.publishEvent(PaymentCompletedEvent(event.orderId, event.memberId, event.totalAmount, event.orderLines))
+            log.info("Payment approved for orderId: {}", event.orderId)
+        } catch (e: PaymentDeclinedException) {
+            val reason = e.message ?: "결제 거절"
+            paymentRepository.save(Payment.failed(event.orderId, event.memberId, event.totalAmount, method, reason))
+            eventPublisher.publishEvent(PaymentFailedEvent(event.orderId, event.memberId, reason))
+            log.warn("Payment declined for orderId: {} ({})", event.orderId, reason)
+        }
     }
 
     fun getMyPayments(memberId: Long, orderId: Long?): List<PaymentResponse> =

@@ -62,12 +62,17 @@ class Product(
         stockQuantity = quantity
     }
 
-    /** 주문 시 재고 차감 (06장에서 주문 서비스 연동 시 사용) */
+    /** 주문 시 재고 차감 (10.05 주문 SAGA 에서 사용) */
     fun decreaseStock(quantity: Int) {
+        checkDecreasable(quantity)
+        stockQuantity -= quantity
+    }
+
+    /** 차감할 수 있는지만 확인 (여러 상품을 모두 확인한 뒤 한꺼번에 차감하기 위해) */
+    fun checkDecreasable(quantity: Int) {
         require(quantity > 0) { "차감 수량은 1 이상이어야 합니다." }
         check(status == ProductStatus.ON_SALE) { "판매 중인 상품이 아닙니다: $id" }
         check(stockQuantity >= quantity) { "재고가 부족합니다: 상품 $id, 재고 $stockQuantity, 요청 $quantity" }
-        stockQuantity -= quantity
     }
 
     /** 주문 취소 시 재고 복구 */

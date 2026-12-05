@@ -26,7 +26,3 @@ class OrderCompensationConsumer(
         if (!cancelled) log.warn("Order {} is already cancelled. Skipping.", event.orderId)
     }
 }
-
-object SagaTopics {
-    const val STOCK_DECREASE_FAILED = "ecommerce.stock.decrease.failed"
-}

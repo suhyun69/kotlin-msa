@@ -26,7 +26,3 @@ class PaymentCompensationConsumer(
         paymentService.refundForOrder(event.orderId)
     }
 }
-
-object SagaTopics {
-    const val STOCK_DECREASE_FAILED = "ecommerce.stock.decrease.failed"
-}
