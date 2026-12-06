@@ -117,7 +117,8 @@ services:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev} # 설정 프로파일 (dev | prod)
       CONFIG_SERVER_URI: http://config-service:8888
       KAFKA_BROKERS: kafka:9092
-      DB_URL: jdbc:postgresql://member-db:5432/member
+      R2DBC_URL: r2dbc:postgresql://member-db:5432/member # 12.04: 애플리케이션은 R2DBC
+      DB_URL: jdbc:postgresql://member-db:5432/member # Flyway 마이그레이션 전용 (JDBC)
       DB_USERNAME: member
       DB_PASSWORD: member
       CONSUL_HOST: consul

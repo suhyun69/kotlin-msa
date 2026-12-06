@@ -1,15 +1,21 @@
 # ============================================================
-# member-service 전용 설정 (JPA·Flyway 공통 설정은 application.yml)
+# member-service 전용 설정 (Flyway 공통 설정은 application.yml. member 는 12.04 부터 JPA 대신 R2DBC)
 # ============================================================
 
 server:
   port: 8080
 
 spring:
-  datasource:
-    # 로컬 실행 기본값: docker compose 의 member-db (호스트 포트 5433)
-    url: ${DB_URL:jdbc:postgresql://localhost:5433/member}
+  # 12.04 R2DBC: 애플리케이션의 DB 접근은 논블로킹 R2DBC 드라이버로 (JPA·DataSource 없음)
+  # 로컬 실행 기본값: docker compose 의 member-db (호스트 포트 5433)
+  r2dbc:
+    url: ${R2DBC_URL:r2dbc:postgresql://localhost:5433/member}
     username: ${DB_USERNAME:member}
+    password: ${DB_PASSWORD:member}
+  # Flyway 는 JDBC 전용이라 기동 시 마이그레이션에만 JDBC URL 을 따로 쓴다 (DataSource 빈은 만들지 않음)
+  flyway:
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/member}
+    user: ${DB_USERNAME:member}
     password: ${DB_PASSWORD:member}
 
 # JWT 발급 설정 (secret 은 공통 설정 application.yml 에 있음)

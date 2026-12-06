@@ -9,7 +9,7 @@
 | 서비스 | 경로 | 설명 | 상태 |
 |---|---|---|---|
 | gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 05절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시, 프로파일) |
-| member | [`member/`](member) | 회원 API | 12장 03절 (WebFlux + 코루틴 `suspend` 컨트롤러·서비스, 역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
+| member | [`member/`](member) | 회원 API | 12장 04절 (WebFlux + 코루틴 `suspend` 컨트롤러·서비스, R2DBC `CoroutineCrudRepository`, 역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
 | product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 11장 04절 (이벤트 발행: 트랜잭셔널 아웃박스 + Debezium, SAGA: 결제 완료 이벤트로 재고 차감, 성공/실패 이벤트 발행) |
 | order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 11장 04절 (SAGA: 주문 생성 이벤트로 시작 → 재고 차감 성공 시 확정·결제 거절/재고 실패 시 취소, CQRS 명령·조회 모델 분리 + 이벤트 프로젝터로 동기화, Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 이벤트 발행: 트랜잭셔널 아웃박스 + Debezium) |
 | payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 11장 04절 (이벤트 발행: 트랜잭셔널 아웃박스 + Debezium, SAGA: 주문 생성 이벤트로 자동 결제 → 결제 완료/실패 이벤트, 보상: 재고 차감 실패 시 결제 취소) |
@@ -98,7 +98,7 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 ## 기술 스택
 
 - Kotlin 2.4.21, Java 25
-- Spring Boot 4.2.0 (Spring MVC, Spring WebFlux(member), Spring Data JPA, Actuator)
+- Spring Boot 4.2.0 (Spring MVC, Spring WebFlux(member), Spring Data JPA, Spring Data R2DBC(member), Actuator)
 - Kotlin Coroutines (member의 `suspend` 컨트롤러·서비스, order의 백그라운드 감사 로그, 12.03)
 - Spring Cloud 2026.0.0 (Spring Cloud Gateway — WebFlux/Netty, Spring Cloud Consul Discovery, LoadBalancer, Spring Cloud Config, OpenFeign)
 - HashiCorp Consul 2.1 (서비스 디스커버리)
@@ -176,6 +176,7 @@ kotlin-msa/
 | [11.04](https://wikidocs.net/298676) | 트랜잭셔널 아웃박스: 이벤트를 `outbox` 테이블에 같은 트랜잭션으로 저장 → Debezium CDC가 Kafka로 발행 | order, payment, product, docker-compose |
 | 12.01~12.02 | WebFlux·Reactive Streams, 코루틴이 Reactive보다 나은 이유 | 개념 절 |
 | [12.03](https://wikidocs.net/298681) | Spring Boot + 코루틴: member를 WebFlux + `suspend` 함수로 전환(JPA는 `Dispatchers.IO`), order에 `CoroutineScope.launch` 감사 로그 | member, order |
+| [12.04](https://wikidocs.net/298680) | R2DBC: member를 JPA에서 Spring Data R2DBC(`CoroutineCrudRepository`)로 바꿔 DB까지 논블로킹 | member |
 
 ## 빠른 시작
 
@@ -254,7 +255,7 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | API 문서 경로 | - | 공개 경로에 포함 | Swagger UI가 토큰 없이 문서를 불러오도록 |
 | 401 응답 | 상태 코드만 | JSON 본문 + 경고 로그 | 원인 추적 |
 | JWT secret | yml에 하드코딩 | config-service 공통 설정에 한 번 정의, `JWT_SECRET` 환경변수로 덮어쓰기 가능 (기본값은 로컬 개발용) | 운영 비밀 키 분리, 중복 제거 |
-| 회원 역할 | 가상 코드 (`member.roles`) | `Role` enum + `member_roles` 테이블(V3), 가입 시 `USER`, 관리자는 환경변수로 생성 | 역할 저장·관리자 계정 확보 |
+| 회원 역할 | 가상 코드 (`member.roles`) | `Role` enum + `member_roles` 테이블(V3, 12.04부터 `members.roles` 배열 컬럼), 가입 시 `USER`, 관리자는 환경변수로 생성 | 역할 저장·관리자 계정 확보 |
 | 관리자 API | 예시 경로만 언급 | `GET /api/v1/admin/members` 구현 + 게이트웨이 라우트 추가 | 403/200 흐름을 실제로 검증 |
 | 경로 매칭 | `AntPathMatcher` | `PathPattern` (공개 경로와 동일) | WebFlux 권장 방식, 일관성 |
 | 공개 경로 설정 | 코드에 하드코딩 | `security.public-paths`(yml)로 이동 | 역할 규칙과 함께 설정에서 관리 |
@@ -369,6 +370,11 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 12.03 감사 로그 시점 | `createOrder` 안에서 `launch` | 주문 커밋 후(`@TransactionalEventListener(AFTER_COMMIT)`)에 `launch` | 트랜잭션 안에서 launch 하면 롤백된 주문도 감사 로그가 남음 |
 | 12.03 order 웹 스택 | `createOrder`를 suspend로 | order는 Spring MVC·JPA 그대로, 감사 로그만 코루틴 | 책도 WebFlux 전환은 member만 다룸. order는 Feign·JPA·Resilience4j가 모두 블로킹 |
 | 12.03 member 테스트 | - | MockMvc → `WebTestClient`, 서비스 단위 테스트는 그대로 (Kotest 테스트 블록이 코루틴이라 suspend 함수를 바로 호출) | MockMvc는 서블릿 전용 |
+| 12.04 역할 저장 | (언급 없음. 책의 `Member`에는 역할이 없음) | `member_roles` 테이블 → `members.roles VARCHAR(20)[]` 배열 컬럼 (V4가 기존 역할을 옮기고 테이블 삭제) | R2DBC는 `@ElementCollection` 같은 컬렉션 테이블·연관관계를 매핑하지 않음. 회원 한 행에 역할을 같이 두면 조회 한 번으로 끝남 |
+| 12.04 Flyway | (언급 없음) | 앱은 `spring.r2dbc.url`(R2DBC), Flyway만 `spring.flyway.url`(JDBC)로 기동 시 마이그레이션 | Flyway는 JDBC 전용. R2DBC `ConnectionFactory`가 있으면 Boot가 `DataSource`를 만들지 않으므로 Flyway에 JDBC URL을 따로 줌 |
+| 12.04 트랜잭션 | (언급 없음) | 12.03의 `BlockingTransactions` 삭제, `join`에 `@Transactional` (suspend 함수) | R2DBC의 리액티브 트랜잭션은 스레드가 아니라 코루틴(Reactor) 컨텍스트를 따라가므로 suspend 함수에 그대로 쓸 수 있음 |
+| 12.04 동시 가입 | (언급 없음) | 중복 확인을 둘 다 통과해도 이메일 유니크 제약 위반(`DuplicateKeyException`)을 409로 바꿈 | 트랜잭션만으로는 동시 가입을 막지 못함 (READ COMMITTED) |
+| 12.04 엔티티 | `@Table`·`@Id` (`data class`) | 일반 `class` + `BaseEntity`의 `@CreatedDate`/`@LastModifiedDate` + `@EnableR2dbcAuditing`, 404는 `MemberNotFoundException` | 기존 Auditing(`createdAt`) 유지. JPA가 빠져 `EntityNotFoundException`(jakarta.persistence)을 쓸 수 없음 |
 | 컨트롤러 | "분리할 수도 있다" | `OrderCommandController`(POST·PATCH) / `OrderQueryController`(GET)로 분리 | 같은 경로(`/api/v1/orders`), 메서드로 역할 구분 |
 | 이벤트 클래스 위치 | 공통 모듈 또는 각 서비스 | 구독하는 서비스(`shipping/event/OrderPaidEvent`)에 필요한 필드만 정의 | 서비스 간 공유 라이브러리 결합을 피함 (JSON으로 주고받음) |
 | DB 공통 설정 | 서비스마다 반복 | JPA·Flyway 설정은 `application.yml`, prod DB 접속 정보(`${DB_URL}` 등)는 `application-prod.yml`에 한 번만 | DB를 쓰는 서비스가 5개로 늘어 중복 제거 |
@@ -392,7 +398,7 @@ config-service/src/main/resources/config-repo/
 ├── application.yml            # 모든 서비스 공통: Consul, Kafka, jwt.secret(개발용 기본값), actuator(health, info)
 ├── application-dev.yml        # dev 공통: refresh/busrefresh 엔드포인트, com.example DEBUG 로그
 ├── application-prod.yml       # prod 공통: jwt.secret 환경변수 필수, INFO 로그
-├── member-service.yml         # member 전용: 포트, DB, JPA, Flyway, JWT 만료, 관리자 계정(빈 값)
+├── member-service.yml         # member 전용: 포트, DB(R2DBC + Flyway용 JDBC), JWT 만료, 관리자 계정(빈 값)
 ├── member-service-dev.yml     # member + dev: 관리자 기본 계정
 ├── member-service-prod.yml    # member + prod: DB 정보 환경변수 필수, 토큰 30분, API 문서 비공개
 ├── gateway-service.yml        # gateway 전용: 포트, 라우팅·필터·타임아웃·재시도, security, Swagger UI
@@ -618,13 +624,12 @@ docker compose up -d consul kafka config-service   # 서비스 디스커버리 +
 
 ```
 member/src/main/kotlin/com/example/member
-├── MemberApplication.kt   # @EnableJpaAuditing
+├── MemberApplication.kt   # @EnableR2dbcAuditing
 ├── api/                   # suspend Controller, DTO(+변환 확장 함수), 예외 처리
 ├── auth/                  # JwtProvider(JWT 발급, roles 클레임), PasswordEncoder(BCrypt), AdminInitializer(관리자 생성)
 ├── config/                # OpenAPI 설정 (Bearer 인증 스키마)
 ├── service/               # 비즈니스 로직 (가입, 로그인, 조회), suspend 함수
-├── support/               # BlockingTransactions (블로킹 JPA → Dispatchers.IO + 트랜잭션, 12.03)
-└── domain/                # BaseEntity, Member 엔티티, Role, MemberRepository
+└── domain/                # BaseEntity, Member(@Table), Role, MemberRepository(CoroutineCrudRepository)
 member/src/main/resources/db/migration   # Flyway 마이그레이션 SQL
 ```
 
@@ -636,38 +641,57 @@ member는 Spring MVC(Tomcat, 요청당 스레드) 대신 **WebFlux(Netty, 적은
 @PostMapping("/join")
 suspend fun join(@RequestBody request: JoinMemberRequest): MemberResponse = memberService.join(request)
 
+@Transactional
 suspend fun join(request: JoinMemberRequest): MemberResponse {
-    val hashed = withContext(Dispatchers.Default) { passwordEncoder.encode(request.password)!! }  // CPU 작업
-    return tx.write {                                                                              // Dispatchers.IO + 트랜잭션
-        if (memberRepository.findByEmail(request.email) != null) throw IllegalArgumentException("이미 가입된 이메일입니다: …")
-        memberRepository.save(request.toEntity(hashed)).toResponse()
-    }
+    if (memberRepository.findByEmail(request.email) != null) throw duplicateEmail(request.email)       // R2DBC: 논블로킹
+    val hashed = withContext(Dispatchers.Default) { passwordEncoder.encode(request.password)!! }      // CPU 작업
+    return memberRepository.save(request.toEntity(hashed)).toResponse()
 }
 ```
 
-- 이벤트 루프 스레드는 몇 개뿐이라, 거기서 스레드를 붙잡는 일을 하면 그동안 모든 요청이 멈춥니다. 그래서 블로킹 작업은 다른 스레드 풀로 옮깁니다.
-  - JPA(JDBC): `BlockingTransactions.write`/`read` → `Dispatchers.IO`에서 `TransactionTemplate`으로 실행. 코루틴은 결과를 기다리는 동안 스레드를 놓습니다.
+- 이벤트 루프 스레드는 몇 개뿐이라, 거기서 스레드를 붙잡는 일을 하면 그동안 모든 요청이 멈춥니다.
+  - DB: 12.04부터 R2DBC(아래)라 쿼리를 기다리는 동안 스레드를 놓습니다. (12.03에서는 블로킹 JPA를 `Dispatchers.IO`로 옮기는 `BlockingTransactions`를 썼음)
   - BCrypt: `Dispatchers.Default` (CPU 작업용, 코어 수만큼)
-- `@Transactional`은 suspend 함수에 쓰지 않습니다. JPA 트랜잭션은 스레드에 묶이는데 코루틴은 중간에 스레드가 바뀔 수 있습니다. 블로킹 블록 하나를 한 스레드에서 트랜잭션으로 감쌉니다.
-- 아직 DB 드라이버가 블로킹이라 논블로킹의 이점은 일부입니다. (IO 스레드 수만큼만 동시에 DB 작업) 12.04에서 R2DBC로 바꾸면 DB까지 논블로킹이 됩니다.
-- 관리자 계정 생성(`AdminInitializer`)은 기동 시 한 번 도는 `ApplicationRunner`라 그대로 블로킹 + `@Transactional`입니다.
+- 관리자 계정 생성(`AdminInitializer`)은 기동 시 한 번 도는 `ApplicationRunner`라 `runBlocking`으로 suspend 리포지토리를 부릅니다.
 - 예외 처리(`@RestControllerAdvice` + `ProblemDetail`), 헤더 누락 400, OpenAPI(springdoc webflux)는 전과 같습니다.
 
 ```bash
 make logs s=member   # → Netty started on port 8080 (http)   (전: Tomcat started on port 8080)
 ```
 
+### R2DBC (12.04)
+
+JDBC는 쿼리 결과가 올 때까지 스레드를 붙잡는 블로킹 API입니다. member는 JPA 대신 **Spring Data R2DBC**(논블로킹 드라이버 `r2dbc-postgresql`)로 DB에 접근합니다.
+
+```kotlin
+@Table("members")
+class Member(val email: String, …, val roles: Set<Role> = setOf(Role.USER)) : BaseEntity() {
+    @Id var id: Long? = null; private set   // null 이면 INSERT, 저장 후 DB 가 생성한 값
+}
+
+interface MemberRepository : CoroutineCrudRepository<Member, Long> {
+    suspend fun findByEmail(email: String): Member?   // 한 건: suspend
+    fun findAllByOrderById(): Flow<Member>            // 여러 건: Flow
+}
+```
+
+- `CoroutineCrudRepository`는 `save`·`findById`·`deleteAll` 등이 suspend 함수이고, 없으면 `Optional` 대신 `null`을 돌려줍니다.
+- `@Transactional`을 suspend 함수에 그대로 씁니다. (`R2dbcTransactionManager`, 트랜잭션이 코루틴 컨텍스트를 따라감)
+- R2DBC는 ORM이 아니라 지연 로딩·변경 감지·연관관계·`@ElementCollection`이 없습니다. 그래서 역할(`member_roles` 테이블)을 `members.roles` 배열 컬럼(`VARCHAR(20)[]` ↔ `Set<Role>`)으로 옮겼습니다. (V4)
+- 접속은 두 개입니다. 앱은 `spring.r2dbc.url`(`R2DBC_URL`, 예: `r2dbc:postgresql://member-db:5432/member`), Flyway는 JDBC 전용이라 기동 시 마이그레이션에만 `spring.flyway.url`(`DB_URL`)을 씁니다. `DataSource` 빈은 만들어지지 않습니다.
+- 생성·수정 시각은 `@EnableR2dbcAuditing` + `@CreatedDate`/`@LastModifiedDate`로 그대로 채웁니다.
+
 ### 로컬 실행 (IDE / Gradle)
 
-DB만 컨테이너로 띄우고 애플리케이션은 로컬에서 실행할 수 있습니다.
+DB만 컨테이너로 띄우고 애플리케이션은 로컬에서 실행할 수 있습니다. (기본값이 `localhost:5433`이라 URL은 생략해도 됨)
 
 ```bash
 docker compose up -d consul kafka config-service member-db
 cd member
-DB_URL=jdbc:postgresql://localhost:5433/member ./gradlew bootRun
+R2DBC_URL=r2dbc:postgresql://localhost:5433/member DB_URL=jdbc:postgresql://localhost:5433/member ./gradlew bootRun
 ```
 
-설정은 config-service의 `config-repo/member-service.yml`(+ 공통 `application.yml`)에서 받아옵니다. Config Server 주소는 `CONFIG_SERVER_URI`(기본 `http://localhost:8888`)이며, 설정 안의 플레이스홀더는 환경변수로 바꿀 수 있습니다: DB `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` / JWT `JWT_SECRET`, `JWT_EXPIRATION`(기본 `PT1H`) / 관리자 `ADMIN_EMAIL`, `ADMIN_PASSWORD`(dev 기본 `admin@example.com`/`admin1234`, prod는 없으면 생성 안 함) / 프로파일 `SPRING_PROFILES_ACTIVE`(기본 `dev`) / Consul `CONSUL_HOST`(기본 `localhost`), `CONSUL_PORT`(기본 `8500`). 기동 시 config-service와 Consul이 떠 있어야 하며, 테스트에서는 둘 다 끄고 `config-repo` 파일을 직접 읽습니다. 스키마는 Flyway가 관리하며, Hibernate는 `validate`만 수행합니다.
+설정은 config-service의 `config-repo/member-service.yml`(+ 공통 `application.yml`)에서 받아옵니다. Config Server 주소는 `CONFIG_SERVER_URI`(기본 `http://localhost:8888`)이며, 설정 안의 플레이스홀더는 환경변수로 바꿀 수 있습니다: DB `R2DBC_URL`(앱), `DB_URL`(Flyway), `DB_USERNAME`, `DB_PASSWORD` / JWT `JWT_SECRET`, `JWT_EXPIRATION`(기본 `PT1H`) / 관리자 `ADMIN_EMAIL`, `ADMIN_PASSWORD`(dev 기본 `admin@example.com`/`admin1234`, prod는 없으면 생성 안 함) / 프로파일 `SPRING_PROFILES_ACTIVE`(기본 `dev`) / Consul `CONSUL_HOST`(기본 `localhost`), `CONSUL_PORT`(기본 `8500`). 기동 시 config-service와 Consul이 떠 있어야 하며, 테스트에서는 둘 다 끄고 `config-repo` 파일을 직접 읽습니다. 스키마는 Flyway가 관리합니다. (member는 JPA가 없어 Hibernate `validate`도 없음)
 
 ### DB 마이그레이션 (Flyway)
 
@@ -680,6 +704,7 @@ DB_URL=jdbc:postgresql://localhost:5433/member ./gradlew bootRun
 | V1 | `members` 테이블 생성 |
 | V2 | `password` 컬럼 추가 (BCrypt 해시) |
 | V3 | `member_roles` 테이블 생성, 기존 회원에 `USER` 부여 |
+| V4 | `members.roles` 배열 컬럼 추가, `member_roles`의 역할을 옮기고 테이블 삭제 (12.04 R2DBC) |
 - 이미 적용된 파일을 수정하면 체크섬 불일치로 기동이 실패합니다. 로컬에서 처음부터 다시 만들려면 `make clean && make up`.
 
 ### 테스트
@@ -693,15 +718,14 @@ cd member
 
 | 종류 | 클래스 | 스타일 | 방식 |
 |---|---|---|---|
-| 단위 | `service/MemberServiceTest` | `BehaviorSpec` (Given/When/Then) | MockK로 `MemberRepository` 대체 (가입·로그인·조회, roles 클레임) |
+| 단위 | `service/MemberServiceTest` | `BehaviorSpec` (Given/When/Then) | MockK `coEvery`/`coVerify`로 suspend `MemberRepository` 대체 (가입·로그인·조회, roles 클레임, 동시 가입 시 유니크 제약 위반 → 409) |
 | 단위 | `auth/AdminInitializerTest` | `DescribeSpec` | 관리자 계정 생성/중복 생략/미설정 시 생략 |
-| 통합 | `api/MemberControllerTest` | `DescribeSpec` (describe/context/it) | `@SpringBootTest` + `WebTestClient` + PostgreSQL 컨테이너 (리액티브 웹 애플리케이션으로 뜨는지, 헤더 없으면 400, 404 `ProblemDetail` 포함) |
-| 통합 | `support/BlockingTransactionsTest` | `DescribeSpec` | JPA 블록이 `Dispatchers.IO` 스레드·쓰기/읽기 전용 트랜잭션에서 실행, 예외 시 롤백 |
+| 통합 | `api/MemberControllerTest` | `DescribeSpec` (describe/context/it) | `@SpringBootTest` + `WebTestClient` + PostgreSQL 컨테이너 (리액티브 웹 애플리케이션으로 뜨는지, R2DBC 저장·Auditing, 역할 배열 컬럼 조회, 헤더 없으면 400, 404 `ProblemDetail` 포함) |
 | 통합 | `auth/JwtProviderRefreshTest` | `DescribeSpec` | `jwt.expiration`을 바꾸고 리프레시하면 로그인 응답의 `expiresIn`이 3600 → 7200 |
 
-- 서비스가 suspend 함수지만 Kotest의 테스트 블록이 코루틴이라 그대로 호출합니다. 단위 테스트에서는 트랜잭션 매니저를 MockK relaxed mock으로 넣습니다.
+- 서비스·리포지토리가 suspend 함수지만 Kotest의 테스트 블록이 코루틴이라 그대로 호출합니다.
+- `@ServiceConnection` PostgreSQL 컨테이너가 R2DBC 접속 정보와 JDBC 접속 정보(Flyway용)를 함께 만듭니다. R2DBC 쪽에는 `testcontainers-r2dbc`가 필요합니다.
 - Kotest 전역 설정은 `src/test/kotlin/io/kotest/provided/ProjectConfig.kt`에 있으며, `SpringExtension`이 스펙 생성자에 스프링 빈을 주입합니다.
-- Kotlin 확장 함수(`findByIdOrNull` 등)는 MockK로 직접 모킹할 수 없으므로, 내부에서 호출되는 `findById`를 모킹합니다.
 
 ### API
 

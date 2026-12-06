@@ -1,43 +1,25 @@
 package com.example.member.domain
 
-import jakarta.persistence.CollectionTable
-import jakarta.persistence.Column
-import jakarta.persistence.ElementCollection
-import jakarta.persistence.Entity
-import jakarta.persistence.EnumType
-import jakarta.persistence.Enumerated
-import jakarta.persistence.FetchType
-import jakarta.persistence.GeneratedValue
-import jakarta.persistence.GenerationType
-import jakarta.persistence.Id
-import jakarta.persistence.JoinColumn
-import jakarta.persistence.Table
+import org.springframework.data.annotation.Id
+import org.springframework.data.relational.core.mapping.Table
 
-@Entity
-@Table(name = "members") // 'member'는 DB 예약어일 수 있으므로 'members' 사용
+/**
+ * 회원 (12.04: JPA @Entity → Spring Data R2DBC 매핑)
+ * jakarta.persistence 어노테이션 대신 Spring Data 공통 @Table·@Id 를 쓴다. 프로퍼티 이름은 snake_case 컬럼에 매핑된다.
+ * R2DBC 는 연관관계·컬렉션 테이블을 매핑하지 않으므로, 역할은 members.roles 배열 컬럼에 둔다 (V4 마이그레이션).
+ */
+@Table("members") // 'member'는 DB 예약어일 수 있으므로 'members' 사용
 class Member(
-    @Column(nullable = false, unique = true)
-    var email: String,
+    val email: String,
+    val name: String,
+    val address: String,
+    val password: String, // BCrypt 해시 (평문 저장 금지)
 
-    @Column(nullable = false)
-    var name: String,
-
-    @Column(nullable = false)
-    var address: String,
-
-    @Column(nullable = false)
-    var password: String, // BCrypt 해시 (평문 저장 금지)
-
-    // 역할 목록 (기본 USER). 로그인 시 JWT 'roles' 클레임에 담긴다.
-    @ElementCollection(fetch = FetchType.EAGER)
-    @CollectionTable(name = "member_roles", joinColumns = [JoinColumn(name = "member_id")])
-    @Enumerated(EnumType.STRING)
-    @Column(name = "role", nullable = false)
-    var roles: MutableSet<Role> = mutableSetOf(Role.USER),
-    // (회원 등급 등은 추후 다른 장에서 확장)
+    // 역할 목록 (기본 USER). 로그인 시 JWT 'roles' 클레임에 담긴다. PostgreSQL varchar[] ↔ Set<Role>
+    val roles: Set<Role> = setOf(Role.USER),
 ) : BaseEntity() {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
-    val id: Long? = null // DB가 생성하므로 주 생성자에서 제외
+    var id: Long? = null // DB가 생성 (null 이면 새 회원 → INSERT, 저장 후 채워짐)
+        private set
 }

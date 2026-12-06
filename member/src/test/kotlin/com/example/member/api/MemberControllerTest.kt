@@ -54,7 +54,7 @@ class MemberControllerTest(
                 val savedMember = memberRepository.findByEmail(request.email)
                 savedMember.shouldNotBeNull()
                 savedMember.name shouldBe request.name
-                savedMember.createdAt.shouldNotBeNull() // JPA Auditing 동작 확인
+                savedMember.createdAt.shouldNotBeNull() // R2DBC Auditing 동작 확인
                 savedMember.password shouldNotBe request.password // 해시로 저장
             }
         }
@@ -111,7 +111,7 @@ class MemberControllerTest(
         it("전체 회원 목록을 역할과 함께 반환한다 (역할 검사는 게이트웨이 담당)") {
             memberRepository.save(Member("user@email.com", "User", "Seoul", "hash"))
             memberRepository.save(
-                Member("admin@email.com", "Admin", "Seoul", "hash", roles = mutableSetOf(Role.USER, Role.ADMIN)),
+                Member("admin@email.com", "Admin", "Seoul", "hash", roles = setOf(Role.USER, Role.ADMIN)),
             )
 
             client.get().uri("/api/v1/admin/members").exchange()

@@ -1,7 +1,7 @@
 package com.example.member.api
 
 import com.example.member.auth.InvalidCredentialsException
-import jakarta.persistence.EntityNotFoundException
+import com.example.member.service.MemberNotFoundException
 import org.springframework.http.HttpStatus
 import org.springframework.http.ProblemDetail
 import org.springframework.web.bind.annotation.ExceptionHandler
@@ -11,8 +11,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice
 @RestControllerAdvice
 class GlobalExceptionHandler {
 
-    @ExceptionHandler(EntityNotFoundException::class)
-    fun handleNotFound(e: EntityNotFoundException): ProblemDetail =
+    @ExceptionHandler(MemberNotFoundException::class)
+    fun handleNotFound(e: MemberNotFoundException): ProblemDetail =
         ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.message ?: "Not found")
 
     @ExceptionHandler(IllegalArgumentException::class)

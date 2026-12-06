@@ -7,7 +7,6 @@ import com.example.member.auth.JwtProvider
 import com.example.member.domain.Member
 import com.example.member.domain.MemberRepository
 import com.example.member.domain.Role
-import com.example.member.support.BlockingTransactions
 import io.jsonwebtoken.Jwts
 import io.jsonwebtoken.security.Keys
 import io.kotest.assertions.throwables.shouldThrow
@@ -15,16 +14,14 @@ import io.kotest.core.spec.style.BehaviorSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotBeBlank
 import io.mockk.clearMocks
-import io.mockk.every
+import io.mockk.coEvery
 import io.mockk.mockk
 import io.mockk.slot
-import io.mockk.verify
-import jakarta.persistence.EntityNotFoundException
+import io.mockk.coVerify
+import org.springframework.dao.DuplicateKeyException
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder
 import org.springframework.test.util.ReflectionTestUtils
-import org.springframework.transaction.PlatformTransactionManager
 import java.time.Duration
-import java.util.Optional
 
 /** 단위 테스트: MemberRepository 를 MockK 로 대체하고 MemberService 로직만 검증한다. (서비스가 suspend 함수라도 Kotest 테스트 블록은 코루틴이라 그대로 호출) */
 private const val SECRET = "test-secret-key-for-unit-tests-must-be-at-least-256-bits"
@@ -33,9 +30,8 @@ class MemberServiceTest : BehaviorSpec({
     val memberRepository = mockk<MemberRepository>()
     val passwordEncoder = BCryptPasswordEncoder()
     val jwtProvider = JwtProvider(SECRET, Duration.ofHours(1))
-    // 트랜잭션 매니저는 가짜(relaxed mock): 단위 테스트에서는 트랜잭션 경계가 아니라 서비스 로직만 본다
-    val tx = BlockingTransactions(mockk<PlatformTransactionManager>(relaxed = true))
-    val memberService = MemberService(memberRepository, passwordEncoder, jwtProvider, tx)
+    // 단위 테스트라 @Transactional 프록시 없이 서비스 로직만 본다. suspend 리포지토리는 coEvery/coVerify 로 모킹
+    val memberService = MemberService(memberRepository, passwordEncoder, jwtProvider)
 
     afterTest {
         clearMocks(memberRepository)
@@ -52,8 +48,8 @@ class MemberServiceTest : BehaviorSpec({
             password = "password123",
         )
         val saved = slot<Member>()
-        every { memberRepository.findByEmail(request.email) } returns null
-        every { memberRepository.save(capture(saved)) } answers { firstArg<Member>().withId(1L) }
+        coEvery { memberRepository.findByEmail(request.email) } returns null
+        coEvery { memberRepository.save(capture(saved)) } answers { firstArg<Member>().withId(1L) }
 
         When("회원 가입을 시도하면") {
             val response = memberService.join(request)
@@ -61,11 +57,11 @@ class MemberServiceTest : BehaviorSpec({
             Then("회원 정보가 반환되고, ID 는 1 이어야 한다") {
                 response.id shouldBe 1L
                 response.email shouldBe request.email
-                verify(exactly = 1) { memberRepository.save(any()) }
+                coVerify(exactly = 1) { memberRepository.save(any()) }
             }
 
             Then("가입한 회원은 USER 역할만 가진다") {
-                saved.captured.roles shouldBe mutableSetOf(Role.USER)
+                saved.captured.roles shouldBe setOf(Role.USER)
             }
 
             Then("비밀번호는 평문이 아닌 BCrypt 해시로 저장된다") {
@@ -77,7 +73,7 @@ class MemberServiceTest : BehaviorSpec({
 
     Given("이미 존재하는 이메일로 회원 가입 요청이 주어졌을 때") {
         val request = JoinMemberRequest("duplicate@email.com", "Test", "Seoul", "password123")
-        every { memberRepository.findByEmail(request.email) } returns
+        coEvery { memberRepository.findByEmail(request.email) } returns
             Member("duplicate@email.com", "Old", "Busan", "hash")
 
         When("회원 가입을 시도하면") {
@@ -86,7 +82,20 @@ class MemberServiceTest : BehaviorSpec({
                     memberService.join(request)
                 }
                 exception.message shouldBe "이미 가입된 이메일입니다: ${request.email}"
-                verify(exactly = 0) { memberRepository.save(any()) }
+                coVerify(exactly = 0) { memberRepository.save(any()) }
+            }
+        }
+    }
+
+    Given("중복 확인을 통과한 뒤 같은 이메일이 먼저 저장되었을 때 (동시 가입)") {
+        val request = JoinMemberRequest("race@email.com", "Race", "Seoul", "password123")
+        coEvery { memberRepository.findByEmail(request.email) } returns null
+        coEvery { memberRepository.save(any()) } throws DuplicateKeyException("members_email_key")
+
+        When("회원 가입을 시도하면") {
+            Then("DB 유니크 제약 위반도 IllegalArgumentException(409) 으로 바뀐다") {
+                val exception = shouldThrow<IllegalArgumentException> { memberService.join(request) }
+                exception.message shouldBe "이미 가입된 이메일입니다: ${request.email}"
             }
         }
     }
@@ -94,12 +103,12 @@ class MemberServiceTest : BehaviorSpec({
     Given("가입된 회원이 있을 때") {
         val member = Member(
             "login@email.com", "Login", "Seoul", passwordEncoder.encode("password123")!!,
-            roles = mutableSetOf(Role.USER, Role.ADMIN),
+            roles = setOf(Role.USER, Role.ADMIN),
         ).withId(5L)
         // afterTest 에서 Mock 이 초기화되므로, 각 When 시작 전에 다시 정의한다.
         beforeContainer {
-            every { memberRepository.findByEmail("login@email.com") } returns member
-            every { memberRepository.findByEmail("nobody@email.com") } returns null
+            coEvery { memberRepository.findByEmail("login@email.com") } returns member
+            coEvery { memberRepository.findByEmail("nobody@email.com") } returns null
         }
 
         When("올바른 이메일/비밀번호로 로그인하면") {
@@ -135,9 +144,8 @@ class MemberServiceTest : BehaviorSpec({
     }
 
     Given("존재하는 회원 ID 가 주어졌을 때") {
-        // findByIdOrNull 은 확장 함수(static)라 모킹 불가 → 내부에서 호출하는 findById 를 모킹
-        every { memberRepository.findById(7L) } returns
-            Optional.of(Member("found@email.com", "Found", "Seoul", "hash").withId(7L))
+        coEvery { memberRepository.findById(7L) } returns
+            Member("found@email.com", "Found", "Seoul", "hash").withId(7L)
 
         When("회원을 조회하면") {
             val response = memberService.getMember(7L)
@@ -150,11 +158,11 @@ class MemberServiceTest : BehaviorSpec({
     }
 
     Given("존재하지 않는 회원 ID 가 주어졌을 때") {
-        every { memberRepository.findById(999L) } returns Optional.empty()
+        coEvery { memberRepository.findById(999L) } returns null
 
         When("회원을 조회하면") {
-            Then("EntityNotFoundException 예외가 발생해야 한다") {
-                val exception = shouldThrow<EntityNotFoundException> {
+            Then("MemberNotFoundException 예외가 발생해야 한다") {
+                val exception = shouldThrow<MemberNotFoundException> {
                     memberService.getMember(999L)
                 }
                 exception.message shouldBe "해당 ID의 회원을 찾을 수 없습니다: 999"

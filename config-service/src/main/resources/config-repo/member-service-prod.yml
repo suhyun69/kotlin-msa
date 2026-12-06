@@ -6,3 +6,10 @@
 # 운영 토큰은 수명을 짧게
 jwt:
   expiration: ${JWT_EXPIRATION:PT30M}
+
+# R2DBC 접속 URL 도 기본값 없이 필수 (JDBC URL 은 Flyway 용으로 application-prod.yml 의 DB_URL 을 그대로 씀)
+spring:
+  r2dbc:
+    url: ${R2DBC_URL}
+  flyway:
+    url: ${DB_URL}

@@ -1,7 +1,6 @@
 plugins {
 	kotlin("jvm") version "2.4.21"
 	kotlin("plugin.spring") version "2.4.21" // 스프링 클래스/함수를 'open'
-	kotlin("plugin.jpa") version "2.4.21" // JPA @Entity를 위한 no-arg/all-open
 	id("org.springframework.boot") version "4.2.0"
 	id("io.spring.dependency-management") version "1.1.7"
 }
@@ -33,8 +32,9 @@ dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-webflux")
 	// 코루틴 ↔ 리액터(WebFlux) 연결: suspend 컨트롤러를 Mono 로 바꿔 실행
 	implementation("org.jetbrains.kotlinx:kotlinx-coroutines-reactor")
-	// JPA (03.02절에서 사용). 블로킹이라 12.03 에서는 Dispatchers.IO 로 감싸 쓰고, 12.04 에서 R2DBC 로 교체 예정
-	implementation("org.springframework.boot:spring-boot-starter-data-jpa")
+	// Spring Data R2DBC: 논블로킹 DB 접근 (12.04 에서 JPA 대신). CoroutineCrudRepository = suspend CRUD
+	implementation("org.springframework.boot:spring-boot-starter-data-r2dbc")
+	runtimeOnly("org.postgresql:r2dbc-postgresql")
 	// Consul 헬스 체크 대상(/actuator/health)
 	implementation("org.springframework.boot:spring-boot-starter-actuator")
 	// 서비스 디스커버리: 기동 시 Consul 에 자신을 등록
@@ -50,7 +50,7 @@ dependencies {
 	// Flyway 스키마 마이그레이션 (PostgreSQL)
 	implementation("org.springframework.boot:spring-boot-starter-flyway")
 	implementation("org.flywaydb:flyway-database-postgresql")
-	runtimeOnly("org.postgresql:postgresql")
+	runtimeOnly("org.postgresql:postgresql") // Flyway 전용 JDBC 드라이버 (Flyway 는 R2DBC 를 지원하지 않음)
 	// 비밀번호 해시(BCrypt) - Spring Security 전체가 아닌 crypto 모듈만 사용
 	implementation("org.springframework.security:spring-security-crypto")
 	// JWT 발급 (게이트웨이와 같은 비밀 키 사용)
@@ -66,6 +66,8 @@ dependencies {
 	testImplementation("org.springframework.boot:spring-boot-testcontainers")
 	testImplementation("org.testcontainers:testcontainers-junit-jupiter")
 	testImplementation("org.testcontainers:testcontainers-postgresql")
+	// @ServiceConnection 이 PostgreSQL 컨테이너로 R2DBC 접속 정보(R2dbcConnectionDetails)도 만들 때 필요 (12.04)
+	testImplementation("org.testcontainers:testcontainers-r2dbc")
 	testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")
 	// Kotest (JUnit5 플랫폼 위에서 동작) + Spring 연동
 	testImplementation("io.kotest:kotest-runner-junit5:$kotestVersion")
