@@ -6,7 +6,10 @@ import org.apache.kafka.common.TopicPartition
 import org.apache.kafka.common.serialization.ByteArraySerializer
 import org.apache.kafka.common.serialization.StringDeserializer
 import org.apache.kafka.common.serialization.StringSerializer
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.kafka.autoconfigure.ConcurrentKafkaListenerContainerFactoryConfigurer
+import org.springframework.boot.kafka.autoconfigure.DefaultKafkaConsumerFactoryCustomizer
+import org.springframework.boot.kafka.autoconfigure.DefaultKafkaProducerFactoryCustomizer
 import org.springframework.boot.kafka.autoconfigure.KafkaProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -43,6 +46,7 @@ class KafkaConsumerConfig {
         configurer: ConcurrentKafkaListenerContainerFactoryConfigurer,
         kafkaProperties: KafkaProperties,
         orderEventErrorHandler: DefaultErrorHandler,
+        consumerFactoryCustomizers: ObjectProvider<DefaultKafkaConsumerFactoryCustomizer>,
     ): ConcurrentKafkaListenerContainerFactory<Any, Any> {
         val config = kafkaProperties.buildConsumerProperties() + mapOf(
             ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG to StringDeserializer::class.java,
@@ -56,7 +60,10 @@ class KafkaConsumerConfig {
             JacksonJsonDeserializer.USE_TYPE_INFO_HEADERS to false,
         )
         return ConcurrentKafkaListenerContainerFactory<Any, Any>().apply {
-            configurer.configure(this, DefaultKafkaConsumerFactory(config))
+            // 직접 만든 팩토리에도 Boot 의 커스터마이저를 적용 → Kafka 컨슈머 메트릭(kafka_consumer_*, 랙 포함, 18.02)
+            val consumerFactory = DefaultKafkaConsumerFactory<Any, Any>(config)
+            consumerFactoryCustomizers.orderedStream().forEach { it.customize(consumerFactory) }
+            configurer.configure(this, consumerFactory)
             setCommonErrorHandler(orderEventErrorHandler)
         }
     }
@@ -85,7 +92,11 @@ class KafkaConsumerConfig {
      * - 처리 실패 → 값이 OrderPaidEvent → 다시 JSON
      */
     @Bean
-    fun deadLetterKafkaTemplate(kafkaProperties: KafkaProperties, jsonMapper: JsonMapper): KafkaTemplate<String, Any> {
+    fun deadLetterKafkaTemplate(
+        kafkaProperties: KafkaProperties,
+        jsonMapper: JsonMapper,
+        producerFactoryCustomizers: ObjectProvider<DefaultKafkaProducerFactoryCustomizer>,
+    ): KafkaTemplate<String, Any> {
         val valueSerializer = DelegatingByTypeSerializer(
             linkedMapOf(
                 ByteArray::class.java to ByteArraySerializer(),
@@ -93,7 +104,9 @@ class KafkaConsumerConfig {
             ),
             true, // 하위 타입도 매칭 (Any → 모든 객체). 위에서부터 순서대로 찾는다
         )
-        return KafkaTemplate(DefaultKafkaProducerFactory(kafkaProperties.buildProducerProperties(), StringSerializer(), valueSerializer))
+        val producerFactory = DefaultKafkaProducerFactory(kafkaProperties.buildProducerProperties(), StringSerializer(), valueSerializer)
+        producerFactoryCustomizers.orderedStream().forEach { it.customize(producerFactory) } // 프로듀서 메트릭 (18.02)
+        return KafkaTemplate(producerFactory)
     }
 
     @Bean

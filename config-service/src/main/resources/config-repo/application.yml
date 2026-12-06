@@ -32,10 +32,9 @@ spring:
     bootstrap-servers: ${KAFKA_BROKERS:localhost:9094}
     # 분산 추적 (wikidocs 17.04): 리스너가 메시지 헤더의 traceparent 를 이어받아 같은 traceId 로 처리·로그
     # (SAGA 이벤트는 KafkaTemplate 이 아니라 아웃박스 → Debezium 이 보내므로, traceparent 는 outbox 행에 저장해 헤더로 싣는다)
+    # (DLT 로 옮기는 메시지는 DeadLetterPublishingRecoverer 가 원본 헤더를 복사하므로 traceparent 도 그대로)
     listener:
       observation-enabled: true
-    template:
-      observation-enabled: true # DLT 등 KafkaTemplate 으로 보내는 메시지에도 traceparent
   # 리액터(WebFlux·WebClient)·코루틴에서도 스레드가 바뀔 때 traceId 를 MDC 로 옮긴다 (Micrometer Context Propagation)
   reactor:
     context-propagation: auto
@@ -55,6 +54,10 @@ jwt:
   secret: ${JWT_SECRET:local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits}
 
 management:
+  # 메트릭 (wikidocs 18.02): 모든 메트릭에 서비스 이름 레이블 → Prometheus·Grafana 에서 application="order-service" 로 구분
+  metrics:
+    tags:
+      application: ${spring.application.name}
   # 분산 추적 (wikidocs 17.04): 모든 요청을 추적 대상으로 (기본 10%). 아직 내보내는 곳이 없어 비용은 로그의 traceId·spanId 뿐
   tracing:
     sampling:
@@ -62,5 +65,6 @@ management:
   endpoints:
     web:
       exposure:
-        # 기본은 헬스 체크·정보만 노출. refresh/busrefresh 는 dev 프로파일에서만 연다 (application-dev.yml)
-        include: health, info
+        # 기본은 헬스 체크·정보·메트릭만 노출. refresh/busrefresh 는 dev 프로파일에서만 연다 (application-dev.yml)
+        # prometheus (18.02): GET /actuator/prometheus → Prometheus 가 주기적으로 긁어 가는(scrape) 메트릭 텍스트
+        include: health, info, prometheus

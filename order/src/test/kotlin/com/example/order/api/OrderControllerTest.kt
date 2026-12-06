@@ -9,6 +9,8 @@ import com.example.order.query.OrderSummary
 import com.example.order.query.OrderSummaryRepository
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
 import org.springframework.context.annotation.Import
@@ -24,6 +26,7 @@ import java.time.LocalDateTime
 @Import(TestcontainersConfiguration::class)
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureMetrics // 18.02: 테스트에서도 /actuator/prometheus 를 띄운다 (기본은 테스트에서 메트릭 내보내기 꺼짐)
 class OrderControllerTest(
     private val mockMvc: MockMvc,
     private val jsonMapper: JsonMapper,
@@ -70,6 +73,40 @@ class OrderControllerTest(
             contentType = MediaType.APPLICATION_JSON
             content = """{"status":"$status"}"""
         }
+
+    fun prometheus(): String = mockMvc.get("/actuator/prometheus")
+        .andExpect { status { isOk() } }.andReturn().response.contentAsString
+
+    /** orders_placed_total{application="order-service",...} 값 */
+    fun ordersPlaced(): Double =
+        Regex("""^orders_placed_total\{[^}]*application="order-service"[^}]*} (\S+)$""", RegexOption.MULTILINE)
+            .find(prometheus())!!.groupValues[1].toDouble()
+
+    describe("메트릭 (GET /actuator/prometheus, 18.02)") {
+        it("JVM·HTTP 같은 기본 메트릭이 Prometheus 형식으로, 모두 서비스 이름 레이블을 달고 나온다") {
+            createOrder(memberId = 1)
+
+            val text = prometheus()
+            text shouldContain "jvm_memory_used_bytes{"
+            text shouldContain "http_server_requests_seconds_count{"
+            text shouldContain "uri=\"/api/v1/orders\""
+            text shouldContain "application=\"order-service\""
+        }
+
+        it("주문이 커밋되면 orders_placed_total 이 1 늘고, 실패한 주문(409)은 세지 않는다") {
+            val before = ordersPlaced()
+
+            createOrder(memberId = 1)
+            ordersPlaced() shouldBe before + 1
+
+            mockMvc.post("/api/v1/orders") {
+                header("X-Member-Id", 1)
+                contentType = MediaType.APPLICATION_JSON
+                content = jsonMapper.writeValueAsString(request.copy(items = listOf(request.items[0].copy(quantity = 999))))
+            }.awaitAsync().andExpect { status { isConflict() } }
+            ordersPlaced() shouldBe before + 1
+        }
+    }
 
     describe("주문 생성 (POST /api/v1/orders)") {
         it("명령 응답은 새 주문 ID 와 Location 만 (201), 내용은 조회 API 로 확인한다") {

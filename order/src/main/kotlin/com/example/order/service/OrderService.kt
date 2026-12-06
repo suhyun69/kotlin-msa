@@ -12,6 +12,8 @@ import com.example.order.domain.OrderStatus
 import com.example.order.event.OrderCreatedEvent
 import com.example.order.event.OrderPaidEvent
 import com.example.order.event.OrderStatusChangedEvent
+import io.micrometer.core.instrument.Counter
+import io.micrometer.core.instrument.MeterRegistry
 import jakarta.persistence.EntityNotFoundException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -35,6 +37,10 @@ import org.springframework.transaction.support.TransactionTemplate
  * 읽기 모델(order_summaries)은 모른다 (09.04): 상태가 바뀌면 이벤트만 던지고,
  * 커밋된 이벤트(outbox → Debezium → Kafka)를 프로젝터(OrderProjector)가 받아 읽기 모델을 고친다.
  * (한 트랜잭션에서 두 모델에 모두 쓰는 '듀얼 라이트'는 하지 않는다)
+ *
+ * 비즈니스 메트릭 (18.02): 생성된 주문 수를 카운터 orders.placed 로 센다 → Prometheus 의 orders_placed_total
+ * (책은 orders.created.total. created 가 들어간 이름은 피한다: Prometheus 클라이언트가 _created 를 OpenMetrics 예약 접미사로 보고 떼어 내
+ *  orders.created 가 orders_total 로 나옴)
  */
 @Service
 class OrderService(
@@ -42,7 +48,12 @@ class OrderService(
     private val productServiceClient: ProductServiceClient, // WebClient + 코루틴 (12.05, 전: Feign)
     private val transactionTemplate: TransactionTemplate, // suspend 함수는 @Transactional(스레드 기반 JPA 트랜잭션) 대신 이것으로
     private val eventPublisher: ApplicationEventPublisher, // 스프링 내부 이벤트 → 같은 트랜잭션으로 outbox 기록 (11.04)
+    meterRegistry: MeterRegistry,
 ) {
+    private val ordersPlaced: Counter = Counter.builder("orders.placed")
+        .description("생성(커밋)된 주문 수")
+        .register(meterRegistry)
+
     /**
      * 주문 생성. 상품마다 product-service 를 호출해 판매 중인지, 재고가 충분한지 확인한다.
      * (재고 차감은 하지 않는다: 여러 서비스에 걸친 처리는 10장 SAGA 에서)
@@ -69,7 +80,7 @@ class OrderService(
         }
 
         // 블로킹 JPA 는 IO 스레드로 옮겨 한 스레드에서 트랜잭션 (outbox 기록도 같은 트랜잭션: OrderEventRecorder)
-        return withContext(Dispatchers.IO) {
+        val orderId = withContext(Dispatchers.IO) {
             transactionTemplate.execute {
                 val order = Order.create(
                     memberId = command.memberId,
@@ -83,6 +94,9 @@ class OrderService(
                 saved.id!!
             }!!
         }
+        // 커밋된 뒤에 센다 (책은 save 직후: 그 뒤 롤백되면 없는 주문까지 셈). 검증 실패(400·409)·롤백은 세지 않음
+        ordersPlaced.increment()
+        return orderId
     }
 
     /** 배송지 변경 (결제 전에만 가능: Order.updateShippingInfo 의 규칙). 읽기 모델에 배송지가 없으므로 이벤트 없음 */

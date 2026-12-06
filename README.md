@@ -111,6 +111,7 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 - Redis 8 + Spring Cache 추상화 (`@Cacheable`·`@CacheEvict`, Spring Data Redis·Lettuce): product 상품 상세 캐시 (13.02)
 - 로깅: Logback + Spring Boot 구조화된 로깅(`logging.structured.format.console=ecs`, Elastic Common Schema JSON), SLF4J 2 fluent API `addKeyValue` (17.01)
 - 중앙 로그(EFK): Elasticsearch 9.5 (내장 `logs` 데이터 스트림·LogsDB), Fluent Bit 5.2, Kibana 9.5 (17.03)
+- 메트릭: Micrometer + Prometheus 레지스트리 (`/actuator/prometheus`: JVM·HTTP·Kafka·커스텀 `orders_placed_total`) (18.02)
 - 분산 추적: Micrometer Tracing + OpenTelemetry 브리지 (W3C `traceparent`, MDC의 `traceId`·`spanId`, Context Propagation). 아직 내보내기 없음 (17.04)
 - Gradle 9.9 (Kotlin DSL)
 - Docker Compose
@@ -192,6 +193,8 @@ kotlin-msa/
 | [17.02](https://wikidocs.net/299169) | 로그 수집기(Fluentd/Logstash)와 저장소(Elasticsearch) | 개념 절 (17.03에서 Fluent Bit + Elasticsearch로 구성) |
 | [17.03](https://wikidocs.net/299170) | 중앙 로그 검색: Elasticsearch + Fluent Bit + Kibana(EFK)를 compose `logging` 프로파일로, Kibana Discover에서 `orderId`로 서비스 횡단 검색 | docker-compose, logging |
 | [17.04](https://wikidocs.net/299171) | 로그 상관관계 ID: Micrometer Tracing으로 모든 로그에 `traceId`, HTTP는 `traceparent` 헤더, SAGA(아웃박스 → Debezium → Kafka)는 메시지 헤더로 전파 → 주문 하나의 전 과정을 `traceId` 하나로 검색 | 전 서비스, debezium |
+| [18.01](https://wikidocs.net/299175) | Prometheus: Pull(scrape) 방식 시계열 메트릭 수집, 레이블, PromQL | 개념 절 (서비스 쪽 노출은 18.02) |
+| [18.02](https://wikidocs.net/299177) | Micrometer + Actuator: 모든 서비스가 `/actuator/prometheus`로 JVM·HTTP·Kafka 메트릭 노출(공통 레이블 `application`), order에 비즈니스 메트릭 `orders_placed_total` | 전 서비스 |
 
 ## 빠른 시작
 
@@ -422,6 +425,10 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 17.04 비동기 SAGA | (언급 없음. HTTP 헤더만) | 아웃박스 행에 `traceparent` 컬럼(order V6·payment V3·product V4) → Debezium `table.fields.additional.placement`로 Kafka 헤더 → `@KafkaListener` 관측(`spring.kafka.listener.observation-enabled`)이 이어받음 | 주문 이후 결제·재고·배송은 HTTP가 아니라 아웃박스 → Debezium → Kafka. KafkaTemplate이라면 Spring Kafka가 헤더를 붙여 주지만 Debezium이 보내므로 직접 저장 |
 | 17.04 백그라운드 코루틴 | - | 감사 로그 `launch`에 `PropagationContextElement()` | `launch`는 다른 스레드에서 실행돼 MDC가 따라가지 않음. 시작 시점의 추적 컨텍스트를 잡아 두었다 되살림 |
 | 17.04 샘플링 | - | `management.tracing.sampling.probability: 1.0` (기본 0.1), 내보내기 없음 | 지금은 로그 상관관계만 쓰므로 비용이 없음. 19장에서 수집기 연결 시 조정 |
+| 18.02 비즈니스 메트릭 이름 | `orders.created.total` | `orders.placed` → `orders_placed_total` | Prometheus Java 클라이언트 1.x가 `_created`를 OpenMetrics 예약 접미사(카운터 생성 시각)로 보고 떼어 냄. `orders.created`로 만들면 `orders_total`로 나옴 (실측) |
+| 18.02 세는 시점 | `save` 직후 `increment()` | 트랜잭션 커밋 뒤 (`TransactionTemplate`이 돌아온 다음) | save 뒤에 롤백되면 없는 주문까지 셈. 검증 실패(400·409)도 세지 않음 |
+| 18.02 노출 설정 | `application.yml`의 `include: health, info, prometheus` | config-repo 공통 `application.yml`·`application-dev.yml`·`order-service-dev.yml` 세 곳 모두에 `prometheus` 추가 | 프로파일별 노출 목록이 공통 값을 덮어쓰므로(dev는 refresh·busrefresh, order dev는 circuitbreakers 추가) 각각에 넣어야 함 |
+| 18.02 Kafka 컨슈머 메트릭 | 자동 | shipping은 컨슈머·DLT 프로듀서 팩토리를 직접 만들므로 Boot의 `DefaultKafkaConsumerFactoryCustomizer`·`DefaultKafkaProducerFactoryCustomizer`를 적용 | Boot가 만든 팩토리에만 메트릭 리스너가 붙음. 안 하면 shipping의 `kafka_consumer_*`(랙 포함)가 빠짐 |
 | 13.05 오류 처리 | 모든 예외를 잡아 로그 | 키에 ID가 없으면 건너뜀, Redis 오류는 `ErrorLoggingCacheWriter`가 로그만 (놓치면 TTL), 그 밖은 공통 재시도 후 `.dlt` | 13.02와 같은 기준 |
 | 12.03 member 테스트 | - | MockMvc → `WebTestClient`, 서비스 단위 테스트는 그대로 (Kotest 테스트 블록이 코루틴이라 suspend 함수를 바로 호출) | MockMvc는 서블릿 전용 |
 | 12.04 역할 저장 | (언급 없음. 책의 `Member`에는 역할이 없음) | `member_roles` 테이블 → `members.roles VARCHAR(20)[]` 배열 컬럼 (V4가 기존 역할을 옮기고 테이블 삭제) | R2DBC는 `@ElementCollection` 같은 컬렉션 테이블·연관관계를 매핑하지 않음. 회원 한 행에 역할을 같이 두면 조회 한 번으로 끝남 |
@@ -484,7 +491,7 @@ docker compose logs --no-log-prefix product | grep '^{' | jq -c 'select(.log.lev
 - HTTP: Spring의 서버·WebClient·Gateway 관측이 W3C `traceparent` 헤더를 읽고 씁니다 (gateway → 각 서비스, order → product).
 - Kafka: 아웃박스에 `traceparent`를 같이 저장하고(`Outbox.put`), Debezium이 Kafka 헤더로 싣습니다. 받는 쪽 `@KafkaListener`가 같은 traceId로 처리하고, 그 안에서 쓴 아웃박스에도 같은 traceId가 들어가 SAGA 끝까지 이어집니다.
 - 스레드 전환: `spring.reactor.context-propagation: auto`(리액터·suspend 컨트롤러), 백그라운드 `launch`는 `PropagationContextElement()`.
-- 설정: config-repo `application.yml`의 `management.tracing.*`, `spring.kafka.listener/template.observation-enabled`, `spring.reactor.context-propagation`.
+- 설정: config-repo `application.yml`의 `management.tracing.*`, `spring.kafka.listener.observation-enabled`, `spring.reactor.context-propagation`.
 
 ```bash
 # 응답 헤더의 traceId 로 주문 하나의 전 과정 (결제 → 재고 → 확정 → 배송, 실패 시 보상까지)
@@ -503,6 +510,30 @@ docker compose logs --no-log-prefix gateway order payment product shipping | gre
 ```
 
 Kibana에서는 `traceId: <값>`. 주문이 만들어지기 전 게이트웨이 로그(401·409 등)도 같은 traceId로 묶이므로 `orderId`가 없는 실패 요청도 찾을 수 있습니다.
+
+### 메트릭: Prometheus 형식 노출 (18.02)
+
+모든 서비스(gateway·member·product·order·payment·shipping)가 `GET /actuator/prometheus`로 Micrometer 메트릭을 Prometheus 텍스트 형식으로 내놓습니다. 의존성 `io.micrometer:micrometer-registry-prometheus` 하나와 노출 설정만으로 아래 메트릭이 생기고, 모두 공통 레이블 `application="{서비스명}"`이 붙습니다(`management.metrics.tags.application`).
+
+| 메트릭 | 내용 |
+|---|---|
+| `jvm_memory_used_bytes`, `jvm_gc_pause_seconds`, `jvm_threads_live_threads` | JVM 힙·GC 멈춤·스레드 |
+| `system_cpu_usage`, `process_cpu_usage` | CPU |
+| `http_server_requests_seconds_{count,sum,max}` | API별 요청 수·지연 시간 (`uri`·`method`·`status`·`outcome` 레이블) |
+| `kafka_consumer_fetch_manager_records_lag_max` | 컨슈머 랙 (SAGA 리스너가 뒤처지는지) |
+| `resilience4j_circuitbreaker_state` (order) | 서킷 브레이커 상태 |
+| `orders_placed_total` (order) | 커밋된 주문 수 (비즈니스 메트릭, `OrderService`) |
+
+```bash
+curl -s localhost:8083/actuator/prometheus | grep -E '^orders_placed_total|^http_server_requests_seconds_count.*uri="/api/v1/orders"'
+# orders_placed_total{application="order-service"} 3.0
+# http_server_requests_seconds_count{application="order-service",error="none",exception="none",method="POST",outcome="SUCCESS",status="201",uri="/api/v1/orders"} 3
+
+curl -s localhost:8084/actuator/prometheus | grep '^kafka_consumer_fetch_manager_records_lag_max'
+```
+
+- 수집(Prometheus 서버)과 대시보드(Grafana)는 18.03에서 붙입니다. 여기서는 각 서비스가 "물어보면 대답할 자료"만 준비합니다.
+- 게이트웨이의 `/actuator/prometheus`도 8080에서 인증 없이 열려 있습니다(라우트가 아닌 게이트웨이 자신의 엔드포인트). 운영에서는 `management.server.port`로 관리 포트를 분리해 외부에 열지 않습니다.
 
 ### 중앙 로그 검색: EFK (17.03)
 

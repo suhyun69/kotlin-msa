@@ -8,7 +8,7 @@ management:
       exposure:
         # refresh:    POST /actuator/refresh    → 이 인스턴스만 설정 다시 받아오기 (05.04 동적 리프레시)
         # busrefresh: POST /actuator/busrefresh → Bus 로 모든 서비스·인스턴스에 리프레시 방송
-        include: health, info, refresh, busrefresh
+        include: health, info, prometheus, refresh, busrefresh
 
 logging:
   level:

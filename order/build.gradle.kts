@@ -42,6 +42,8 @@ dependencies {
 	// Micrometer Tracing + OpenTelemetry 브리지. 내보내기(Zipkin·OTLP)는 아직 없음 → 로그 상관관계만
 	implementation("org.springframework.boot:spring-boot-micrometer-tracing-opentelemetry")
 	implementation("io.micrometer:micrometer-tracing-bridge-otel")
+	// 메트릭 (wikidocs 18.02): Micrometer 메트릭을 Prometheus 텍스트 형식으로 /actuator/prometheus 에 노출 (JVM·HTTP·Kafka·커스텀)
+	implementation("io.micrometer:micrometer-registry-prometheus")
 	// 서비스 디스커버리: 기동 시 Consul 에 자신을 등록
 	implementation("org.springframework.cloud:spring-cloud-starter-consul-discovery")
 	// Config Client: 기동 시 config-service 에서 설정을 받아온다

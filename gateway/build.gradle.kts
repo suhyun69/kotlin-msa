@@ -44,6 +44,8 @@ dependencies {
 	// Micrometer Tracing + OpenTelemetry 브리지. 내보내기(Zipkin·OTLP)는 아직 없음 → 로그 상관관계만
 	implementation("org.springframework.boot:spring-boot-micrometer-tracing-opentelemetry")
 	implementation("io.micrometer:micrometer-tracing-bridge-otel")
+	// 메트릭 (wikidocs 18.02): Micrometer 메트릭을 Prometheus 텍스트 형식으로 /actuator/prometheus 에 노출 (JVM·HTTP·Kafka·커스텀)
+	implementation("io.micrometer:micrometer-registry-prometheus")
 	// Swagger UI: 각 서비스의 OpenAPI 문서를 게이트웨이에서 통합 제공
 	implementation("org.springdoc:springdoc-openapi-starter-webflux-ui:3.2.1")
 	// 코루틴과 Reactor 연동 (향후 사용)
