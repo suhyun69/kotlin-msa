@@ -1,0 +1,22 @@
+{
+  "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+  "plugin.name": "pgoutput",
+  "database.hostname": "product-db",
+  "database.port": "5432",
+  "database.user": "product",
+  "database.password": "product",
+  "database.dbname": "product",
+  "topic.prefix": "cdc.product",
+  "slot.name": "product_cache",
+  "publication.name": "product_cache",
+  "publication.autocreate.mode": "filtered",
+  "table.include.list": "public.products",
+  "column.include.list": "public.products.id",
+  "snapshot.mode": "no_data",
+  "skipped.operations": "c,t",
+  "tombstones.on.delete": "false",
+  "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "key.converter.schemas.enable": "false",
+  "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "value.converter.schemas.enable": "false"
+}

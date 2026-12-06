@@ -52,9 +52,9 @@ up:
 	@echo "프로파일: $(or $(SPRING_PROFILES_ACTIVE),dev)"
 	@echo "Config Server: http://localhost:$(CONFIG_PORT)/member-service/$(or $(SPRING_PROFILES_ACTIVE),dev)"
 
-## Debezium 커넥터 상태 (outbox → Kafka)
+## Debezium 커넥터 상태 (outbox → Kafka, products 변경 → 캐시 무효화)
 connectors:
-	@for c in order-outbox payment-outbox product-outbox; do \
+	@for c in order-outbox payment-outbox product-outbox product-cache; do \
 		echo "$$c: $$(curl -s http://localhost:$(CONNECT_PORT)/connectors/$$c/status)"; \
 	done
 

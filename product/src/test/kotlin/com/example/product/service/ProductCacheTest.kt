@@ -7,6 +7,7 @@ import com.example.product.domain.Product
 import com.example.product.domain.ProductRepository
 import com.example.product.saga.OrderLineItem
 import com.example.product.saga.PaymentCompletedEvent
+import io.kotest.assertions.nondeterministic.eventually
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.nulls.shouldBeNull
@@ -19,8 +20,10 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.cache.CacheManager
 import org.springframework.context.annotation.Import
 import org.springframework.data.redis.core.StringRedisTemplate
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.transaction.support.TransactionTemplate
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * 상품 캐시 통합 테스트 (13.02): @Cacheable 이 실제 Redis(Testcontainers)에 저장·조회하고,
@@ -35,15 +38,16 @@ class ProductCacheTest(
     private val redis: StringRedisTemplate,
     private val transactionTemplate: TransactionTemplate,
     private val cacheManager: CacheManager,
+    private val jdbc: JdbcTemplate,
 ) : DescribeSpec({
 
     fun product(stock: Int = 10): Long = productRepository.save(Product("키보드", "", 50_000, stock)).id!!
 
     fun cached(id: Long): String? = redis.opsForValue().get("products::$id")
 
-    /** 서비스(캐시)를 거치지 않고 DB 만 바꾼다 */
+    /** 서비스(@CacheEvict)를 거치지 않고 DB 만 바꾼다: DBA 가 SQL 로 직접 고친 상황 */
     fun changeStockInDbOnly(id: Long, stock: Int) = transactionTemplate.executeWithoutResult {
-        productRepository.findById(id).get().changeStock(stock)
+        jdbc.update("UPDATE products SET stock_quantity = ? WHERE id = ?", stock, id)
     }
 
     describe("@Cacheable 상품 조회") {
@@ -68,8 +72,9 @@ class ProductCacheTest(
             val id = product()
             productService.getProduct(id)
 
-            changeStockInDbOnly(id, 3) // 캐시를 모르는 변경
-            productService.getProduct(id).stockQuantity shouldBe 10 // 캐시 히트 (DB 를 읽었다면 3)
+            // Redis 의 값을 바꿔 두면 그 값이 나온다 → DB 가 아닌 캐시에서 읽음
+            redis.opsForValue().set("products::$id", cached(id)!!.replace("\"stockQuantity\":10", "\"stockQuantity\":3"))
+            productService.getProduct(id).stockQuantity shouldBe 3
         }
 
         it("products 캐시는 기본 TTL(5분)이 아닌 캐시별 TTL(10분)로 저장된다 (13.03)") {
@@ -125,6 +130,16 @@ class ProductCacheTest(
             }
             cached(id).shouldNotBeNull()
             productService.getProduct(id).stockQuantity shouldBe 10
+        }
+
+        it("앱을 거치지 않은 DB 변경도 CDC(Debezium → Kafka) 이벤트로 캐시를 지운다 (13.05)") {
+            val id = product()
+            productService.getProduct(id)
+
+            changeStockInDbOnly(id, 3) // @CacheEvict 가 불리지 않는 변경
+
+            eventually(30.seconds) { cached(id).shouldBeNull() }
+            productService.getProduct(id).stockQuantity shouldBe 3
         }
 
         it("SAGA 재고 차감도 차감한 상품들의 캐시를 지운다") {

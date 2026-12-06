@@ -12,7 +12,8 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 
 /**
- * 테스트용 Debezium 커넥터 등록: 저장소의 실제 설정(debezium/connectors/product-outbox.json)을 DB 접속 정보만 바꿔 등록한다.
+ * 테스트용 Debezium 커넥터 등록: 저장소의 실제 설정(debezium/connectors/product-*.json)을 DB 접속 정보만 바꿔 등록한다.
+ * product-outbox(이벤트 발행, 11.04), product-cache(products 변경 → 캐시 무효화, 13.05)
  * 모든 Bean 이 만들어진 뒤(= Flyway 가 outbox 테이블을 만든 뒤) 등록하고, 커넥터·태스크가 RUNNING 이 될 때까지 기다린다.
  */
 class DebeziumOutboxConnector(
@@ -23,15 +24,17 @@ class DebeziumOutboxConnector(
     private val http = HttpClient.newHttpClient()
     private val json = JsonMapper.builder().build()
 
-    override fun afterSingletonsInstantiated() {
-        val config = json.readTree(File("../debezium/connectors/$NAME.json")) as ObjectNode
+    override fun afterSingletonsInstantiated() = NAMES.forEach(::register)
+
+    private fun register(name: String) {
+        val config = json.readTree(File("../debezium/connectors/$name.json")) as ObjectNode
         config.put("database.hostname", DB_ALIAS)
         config.put("database.port", "5432")
         config.put("database.user", postgres.username)
         config.put("database.password", postgres.password)
         config.put("database.dbname", postgres.databaseName)
 
-        val base = "http://${connect.host}:${connect.getMappedPort(8083)}/connectors/$NAME"
+        val base = "http://${connect.host}:${connect.getMappedPort(8083)}/connectors/$name"
         val put = HttpRequest.newBuilder(URI("$base/config"))
             .header("Content-Type", "application/json")
             .PUT(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(config)))
@@ -50,11 +53,11 @@ class DebeziumOutboxConnector(
             }
             Thread.sleep(300)
         }
-        error("커넥터가 RUNNING 이 되지 않음")
+        error("커넥터 $name 가 RUNNING 이 되지 않음")
     }
 
     companion object {
-        const val NAME = "product-outbox"
+        val NAMES = listOf("product-outbox", "product-cache")
         const val DB_ALIAS = "db"
     }
 }
