@@ -2,9 +2,13 @@ package com.example.gateway
 
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldHaveLength
+import io.kotest.matchers.string.shouldMatch
+import io.kotest.matchers.string.shouldStartWith
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.micrometer.tracing.test.autoconfigure.AutoConfigureTracing
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient
 import org.springframework.test.context.DynamicPropertyRegistry
@@ -19,6 +23,7 @@ import java.util.concurrent.TimeUnit
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureWebTestClient
+@AutoConfigureTracing // 테스트에서는 기본으로 추적이 꺼져 있다 (17.04 추적 검증용으로 켬)
 class GatewayRoutingTest @Autowired constructor(
     private val webTestClient: WebTestClient,
 ) : DescribeSpec({
@@ -87,6 +92,35 @@ class GatewayRoutingTest @Autowired constructor(
                 .expectStatus().isOk
 
             commerceServer.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath shouldBe "/api/v1/products"
+        }
+    }
+
+    describe("분산 추적 (17.04)") {
+        it("traceId 를 응답 헤더 X-Trace-Id 로 돌려주고, 같은 traceId 를 W3C traceparent 헤더로 다음 서비스에 넘긴다") {
+            commerceServer.enqueue(MockResponse.Builder().code(200).body("[]").build())
+
+            val traceId = webTestClient.get().uri("/api/v1/products")
+                .exchange()
+                .expectStatus().isOk
+                .returnResult(String::class.java)
+                .responseHeaders.getFirst("X-Trace-Id")!!
+
+            traceId shouldHaveLength 32
+            // traceparent = 00-{traceId}-{게이트웨이가 만든 하위 스팬 ID}-{플래그: 01 샘플링, 03 샘플링 + 무작위 traceId}
+            commerceServer.takeRequest(5, TimeUnit.SECONDS)!!.headers["traceparent"]!! shouldMatch "00-$traceId-[0-9a-f]{16}-0[13]"
+        }
+
+        it("클라이언트가 traceparent 를 보내면 새로 만들지 않고 그 traceId 를 이어간다") {
+            commerceServer.enqueue(MockResponse.Builder().code(200).body("[]").build())
+            val clientTraceId = "4bf92f3577b34da6a3ce929d0e0e4736"
+
+            webTestClient.get().uri("/api/v1/products")
+                .header("traceparent", "00-$clientTraceId-00f067aa0ba902b7-01")
+                .exchange()
+                .expectStatus().isOk
+                .expectHeader().valueEquals("X-Trace-Id", clientTraceId)
+
+            commerceServer.takeRequest(5, TimeUnit.SECONDS)!!.headers["traceparent"]!! shouldStartWith "00-$clientTraceId-"
         }
     }
 

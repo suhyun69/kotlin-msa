@@ -30,6 +30,15 @@ spring:
   # Bus(Stream 바인더)와 같은 브로커. 직렬화기 등은 Bus 에 섞이지 않도록 각 서비스 코드에서 설정한다
   kafka:
     bootstrap-servers: ${KAFKA_BROKERS:localhost:9094}
+    # 분산 추적 (wikidocs 17.04): 리스너가 메시지 헤더의 traceparent 를 이어받아 같은 traceId 로 처리·로그
+    # (SAGA 이벤트는 KafkaTemplate 이 아니라 아웃박스 → Debezium 이 보내므로, traceparent 는 outbox 행에 저장해 헤더로 싣는다)
+    listener:
+      observation-enabled: true
+    template:
+      observation-enabled: true # DLT 등 KafkaTemplate 으로 보내는 메시지에도 traceparent
+  # 리액터(WebFlux·WebClient)·코루틴에서도 스레드가 바뀔 때 traceId 를 MDC 로 옮긴다 (Micrometer Context Propagation)
+  reactor:
+    context-propagation: auto
   # --- DB 를 쓰는 서비스 공통 (member, product, order, payment, shipping) ---
   # 접속 정보(spring.datasource.*)는 서비스마다 다르므로 {서비스명}.yml 에 둔다
   jpa:
@@ -46,6 +55,10 @@ jwt:
   secret: ${JWT_SECRET:local-dev-secret-key-for-kotlin-msa-must-be-at-least-256-bits}
 
 management:
+  # 분산 추적 (wikidocs 17.04): 모든 요청을 추적 대상으로 (기본 10%). 아직 내보내는 곳이 없어 비용은 로그의 traceId·spanId 뿐
+  tracing:
+    sampling:
+      probability: 1.0
   endpoints:
     web:
       exposure:

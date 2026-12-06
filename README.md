@@ -111,6 +111,7 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 - Redis 8 + Spring Cache 추상화 (`@Cacheable`·`@CacheEvict`, Spring Data Redis·Lettuce): product 상품 상세 캐시 (13.02)
 - 로깅: Logback + Spring Boot 구조화된 로깅(`logging.structured.format.console=ecs`, Elastic Common Schema JSON), SLF4J 2 fluent API `addKeyValue` (17.01)
 - 중앙 로그(EFK): Elasticsearch 9.5 (내장 `logs` 데이터 스트림·LogsDB), Fluent Bit 5.2, Kibana 9.5 (17.03)
+- 분산 추적: Micrometer Tracing + OpenTelemetry 브리지 (W3C `traceparent`, MDC의 `traceId`·`spanId`, Context Propagation). 아직 내보내기 없음 (17.04)
 - Gradle 9.9 (Kotlin DSL)
 - Docker Compose
 - API 문서: springdoc-openapi 3 (Swagger UI)
@@ -190,6 +191,7 @@ kotlin-msa/
 | [17.01](https://wikidocs.net/299168) | 구조화된 로깅: docker-compose에서 모든 서비스 로그를 한 줄 JSON(ECS)으로, 주요 비즈니스 로그에 `orderId`·`amount` 같은 키-값 필드 | 전 서비스, docker-compose |
 | [17.02](https://wikidocs.net/299169) | 로그 수집기(Fluentd/Logstash)와 저장소(Elasticsearch) | 개념 절 (17.03에서 Fluent Bit + Elasticsearch로 구성) |
 | [17.03](https://wikidocs.net/299170) | 중앙 로그 검색: Elasticsearch + Fluent Bit + Kibana(EFK)를 compose `logging` 프로파일로, Kibana Discover에서 `orderId`로 서비스 횡단 검색 | docker-compose, logging |
+| [17.04](https://wikidocs.net/299171) | 로그 상관관계 ID: Micrometer Tracing으로 모든 로그에 `traceId`, HTTP는 `traceparent` 헤더, SAGA(아웃박스 → Debezium → Kafka)는 메시지 헤더로 전파 → 주문 하나의 전 과정을 `traceId` 하나로 검색 | 전 서비스, debezium |
 
 ## 빠른 시작
 
@@ -408,13 +410,18 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 17.01 JSON 형식 | Logstash 형식 (`@timestamp`, `level`, `logger_name`, …) | Elastic Common Schema 8.11 (`log.level`, `log.logger`, `service.name`·`service.version`·`service.environment`, `process.thread.name`) | Elasticsearch·Kibana(17.02~)가 바로 이해하는 표준 필드. 서비스 이름·버전·환경이 줄마다 붙어 여러 서비스 로그를 모아도 구분됨 |
 | 17.01 키-값 필드 | `StructuredArguments.kv("orderId", id)` (logstash 전용) | SLF4J 2 fluent API `log.atInfo().addKeyValue("orderId", id).log(...)`. 메시지는 사람이 읽는 문장 그대로 두고 필드를 덧붙임 | 표준 SLF4J API라 인코더에 묶이지 않음. Boot의 ECS·Logstash 포맷터 모두 키-값 쌍을 JSON 최상위 필드로 출력 |
 | 17.01 적용 범위 | 프로파일(`prod`)로 JSON/텍스트 전환 | docker-compose의 환경 변수(`LOGGING_STRUCTURED_FORMAT_CONSOLE`)로만 JSON. IDE·`bootRun`·테스트는 텍스트 그대로 | 로그 수집기가 읽는 곳(컨테이너 stdout)만 JSON이면 됨. dev 프로파일로 띄운 compose에서도 JSON을 확인할 수 있음 |
-| 17.01 MDC·traceId | MDC에 `traceId` 넣는 필터 | 이번에는 없음 (gateway의 요청 ID는 필드 `requestId`로만) | 분산 추적(Micrometer Tracing)이 traceId를 MDC에 자동으로 넣음 → 17.04/19장에서. ECS 포맷터는 MDC도 필드로 출력하므로 그때 코드 변경 없음 |
+| 17.01 MDC·traceId | MDC에 `traceId` 넣는 필터 | 17.04에서 Micrometer Tracing으로 (아래) | ECS 포맷터가 MDC를 필드로 출력하므로 로깅 쪽 코드 변경 없음 |
 | 17.03 배포 | 쿠버네티스에 Helm 차트 3개 (Elasticsearch·Kibana 8.5.1, Fluentd DaemonSet) | docker-compose `logging` 프로파일 (Elasticsearch·Kibana 9.5.7, Fluent Bit 5.2.1), `make up-logging`으로 따로 기동 | 쿠버네티스를 쓰지 않음. EFK가 메모리를 약 2GB 더 써서 Docker 8GB에서 항상 띄우면 빠듯함 → 필요할 때만 |
 | 17.02·17.03 수집기 | Fluentd (Ruby, DaemonSet) | Fluent Bit (C, 메모리 약 10MB) 한 컨테이너가 `/var/lib/docker/containers/*/*-json.log`를 tail | 같은 Fluentd 계열(CNCF)의 경량 버전. 노드의 컨테이너 로그 파일을 읽는 방식은 DaemonSet과 같고, 서비스 쪽 변경(로깅 드라이버 등)이 없음 |
 | 17.03 수집 대상 | 모든 컨테이너 로그 | ECS JSON 줄만 (`ecs.version`이 있는 것). Kafka·Postgres·Kibana 등 텍스트 로그는 버림 | 검색할 필드가 있는 우리 서비스 로그만 저장. 텍스트 로그는 `docker compose logs`로 |
 | 17.03 인덱스 | (values 파일에 맡김. 보통 `fluentd-YYYY.MM.DD` 일별 인덱스) | 데이터 스트림 `logs-msa-default` (Elasticsearch 내장 `logs` 템플릿: ECS 매핑, LogsDB 압축, 수명 주기 관리) | `logs-*-*` 이름만 맞추면 템플릿·매핑을 따로 만들 필요 없음. `orderId`·`latencyMs`는 숫자로 매핑돼 범위 검색 가능 |
 | 17.03 보안·자원 | (차트 기본값: 인증·TLS 켬) | Elasticsearch 보안 끔(개발용), 힙 512MB, Kibana Node 힙 768MB | 로컬 학습용. 운영에서는 인증·TLS 필수 |
 | 17.03 Kibana 준비 | 화면에서 인덱스 패턴 직접 생성 | `logging/setup-kibana.sh`가 API로 데이터 뷰 `MSA 로그`(`logs-msa-*`)를 만들고 기본값으로 지정 | `make up-logging` 직후 바로 Discover에서 검색 |
+| 17.04 상관관계 ID | 게이트웨이 `CorrelationIdFilter`가 UUID로 `X-Correlation-ID` 생성, 서비스마다 `MdcFilter`가 `MDC.put("traceId")`·`MDC.clear()`, Feign·WebClient 인터셉터로 헤더 전달 | Micrometer Tracing + OpenTelemetry 브리지 (`spring-boot-micrometer-tracing-opentelemetry`). 필터·인터셉터 코드 없이 서버·WebClient·Gateway·Kafka 관측이 traceId·spanId를 만들어 MDC에 넣고 W3C `traceparent` 헤더로 넘김 | 수동 MDC는 ThreadLocal이라 리액터(gateway·member)·WebClient·코루틴(`Dispatchers.IO`)에서 스레드가 바뀌면 빠지거나 다른 요청 값이 남음. 표준 헤더라 19장 분산 추적(Zipkin 등)에 그대로 이어짐 |
+| 17.04 클라이언트 응답 | (없음) | gateway가 응답 헤더 `X-Trace-Id`로 traceId를 돌려줌. 클라이언트가 `traceparent`를 보내면 그 traceId를 이어감 | 사용자 문의 때 이 값 하나로 Kibana 검색 (책의 "송장 번호") |
+| 17.04 비동기 SAGA | (언급 없음. HTTP 헤더만) | 아웃박스 행에 `traceparent` 컬럼(order V6·payment V3·product V4) → Debezium `table.fields.additional.placement`로 Kafka 헤더 → `@KafkaListener` 관측(`spring.kafka.listener.observation-enabled`)이 이어받음 | 주문 이후 결제·재고·배송은 HTTP가 아니라 아웃박스 → Debezium → Kafka. KafkaTemplate이라면 Spring Kafka가 헤더를 붙여 주지만 Debezium이 보내므로 직접 저장 |
+| 17.04 백그라운드 코루틴 | - | 감사 로그 `launch`에 `PropagationContextElement()` | `launch`는 다른 스레드에서 실행돼 MDC가 따라가지 않음. 시작 시점의 추적 컨텍스트를 잡아 두었다 되살림 |
+| 17.04 샘플링 | - | `management.tracing.sampling.probability: 1.0` (기본 0.1), 내보내기 없음 | 지금은 로그 상관관계만 쓰므로 비용이 없음. 19장에서 수집기 연결 시 조정 |
 | 13.05 오류 처리 | 모든 예외를 잡아 로그 | 키에 ID가 없으면 건너뜀, Redis 오류는 `ErrorLoggingCacheWriter`가 로그만 (놓치면 TTL), 그 밖은 공통 재시도 후 `.dlt` | 13.02와 같은 기준 |
 | 12.03 member 테스트 | - | MockMvc → `WebTestClient`, 서비스 단위 테스트는 그대로 (Kotest 테스트 블록이 코루틴이라 suspend 함수를 바로 호출) | MockMvc는 서블릿 전용 |
 | 12.04 역할 저장 | (언급 없음. 책의 `Member`에는 역할이 없음) | `member_roles` 테이블 → `members.roles VARCHAR(20)[]` 배열 컬럼 (V4가 기존 역할을 옮기고 테이블 삭제) | R2DBC는 `@ElementCollection` 같은 컬렉션 테이블·연관관계를 매핑하지 않음. 회원 한 행에 역할을 같이 두면 조회 한 번으로 끝남 |
@@ -464,6 +471,39 @@ docker compose logs --no-log-prefix gateway | grep '^{' | jq -c 'select(.latency
 docker compose logs --no-log-prefix product | grep '^{' | jq -c 'select(.log.level == "WARN" or .log.level == "ERROR")'
 ```
 
+### 로그 상관관계: traceId (17.04)
+
+모든 서비스 로그에 `traceId`(요청 하나 = 32자 16진수)와 `spanId`(서비스·단계마다 16자)가 붙습니다. Micrometer Tracing이 MDC에 넣고, ECS 포맷터가 JSON 필드로 씁니다. 로그 코드는 그대로입니다.
+
+```
+클라이언트 ─▶ gateway ──traceparent──▶ order ─▶ outbox.traceparent ─▶ Debezium ─▶ Kafka 헤더 traceparent
+                │ 응답 X-Trace-Id                                                      ▼
+                ◀──────────────                    payment ─▶ outbox ─▶ … ─▶ product ─▶ … ─▶ order ─▶ … ─▶ shipping
+```
+
+- HTTP: Spring의 서버·WebClient·Gateway 관측이 W3C `traceparent` 헤더를 읽고 씁니다 (gateway → 각 서비스, order → product).
+- Kafka: 아웃박스에 `traceparent`를 같이 저장하고(`Outbox.put`), Debezium이 Kafka 헤더로 싣습니다. 받는 쪽 `@KafkaListener`가 같은 traceId로 처리하고, 그 안에서 쓴 아웃박스에도 같은 traceId가 들어가 SAGA 끝까지 이어집니다.
+- 스레드 전환: `spring.reactor.context-propagation: auto`(리액터·suspend 컨트롤러), 백그라운드 `launch`는 `PropagationContextElement()`.
+- 설정: config-repo `application.yml`의 `management.tracing.*`, `spring.kafka.listener/template.observation-enabled`, `spring.reactor.context-propagation`.
+
+```bash
+# 응답 헤더의 traceId 로 주문 하나의 전 과정 (결제 → 재고 → 확정 → 배송, 실패 시 보상까지)
+TRACE=$(curl -s -D - -o /dev/null -X POST $G/api/v1/orders -H "$J" -H "Authorization: Bearer $TOKEN" -d '{...}' \
+  | awk 'tolower($1)=="x-trace-id:" {print $2}' | tr -d '\r')
+docker compose logs --no-log-prefix gateway order payment product shipping | grep '^{' \
+  | jq -sc --arg t "$TRACE" 'map(select(.traceId == $t)) | sort_by(."@timestamp")[] | {svc: .service.name, message}'
+# → gateway-service  >>>>> [Global Filter] Request: ... POST /api/v1/orders
+#   order-service    [Audit] Action: ORDER_CREATED ...
+#   gateway-service  <<<<< [Global Filter] Response: ... 201 CREATED
+#   payment-service  OrderCreatedEvent received. Starting payment for orderId: 3
+#   payment-service  Payment approved for orderId: 3
+#   product-service  Stock decreased for orderId: 3
+#   order-service    StockDecreasedEvent received. Confirming order for orderId: 3
+#   shipping-service Shipment created for orderId: 3
+```
+
+Kibana에서는 `traceId: <값>`. 주문이 만들어지기 전 게이트웨이 로그(401·409 등)도 같은 traceId로 묶이므로 `orderId`가 없는 실패 요청도 찾을 수 있습니다.
+
 ### 중앙 로그 검색: EFK (17.03)
 
 서비스가 여러 개라 `docker compose logs`로는 주문 하나를 따라가기 번거롭습니다. 로그를 한곳(Elasticsearch)에 모아 Kibana에서 검색합니다.
@@ -485,6 +525,7 @@ Kibana Discover(http://localhost:5601/app/discover, 데이터 뷰 `MSA 로그`)�
 
 | 검색 | 의미 |
 |---|---|
+| `traceId: 0f925f2dfd7fa0c7514203f2d49eafdc` | 요청 하나(응답 헤더 `X-Trace-Id`)가 거친 모든 서비스의 로그 (17.04) |
 | `orderId: 6` | 주문 6이 order → payment → product → order → shipping을 거친 로그 (시간순) |
 | `service.name: gateway-service and latencyMs >= 500` | 게이트웨이에서 500ms 넘게 걸린 요청 |
 | `log.level: (WARN or ERROR)` | 경고·에러만 |
@@ -708,7 +749,7 @@ docker compose start member
 
 | 종류 | 적용 범위 | 구현 | 동작 |
 |---|---|---|---|
-| 글로벌 필터 | 모든 라우트 | `GlobalLoggingFilter` (`@Component`) | 요청 ID·메서드·경로와 응답 상태·처리 시간(ms) 로깅 |
+| 글로벌 필터 | 모든 라우트 | `GlobalLoggingFilter` (`@Component`) | 요청 ID·메서드·경로와 응답 상태·처리 시간(ms) 로깅, 응답 헤더 `X-Trace-Id` (17.04) |
 | 기본 필터 (`default-filters`) | 모든 라우트 | `AuthenticationFilter` (`AbstractGatewayFilterFactory`) | JWT 검증(실패 401) → 역할 검사(실패 403) → `X-Member-Id` 추가 |
 | 기본 필터 (`default-filters`) | 모든 라우트 | `AddRequestHeader` (정식 표기) | 서비스로 가는 요청에 `X-Request-Source: gateway-service` 추가 |
 | 기본 필터 (`default-filters`) | 모든 라우트 | `AddResponseHeader=...` (축약 표기) | 클라이언트 응답에 `X-Response-Source: gateway-service` 추가 |

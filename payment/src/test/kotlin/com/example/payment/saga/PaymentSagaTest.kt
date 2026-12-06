@@ -8,6 +8,8 @@ import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldMatch
+import io.kotest.matchers.string.shouldNotContain
 import org.apache.kafka.clients.consumer.ConsumerConfig
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.apache.kafka.clients.consumer.KafkaConsumer
@@ -16,6 +18,7 @@ import org.apache.kafka.clients.producer.ProducerConfig
 import org.apache.kafka.clients.producer.ProducerRecord
 import org.apache.kafka.common.serialization.StringDeserializer
 import org.apache.kafka.common.serialization.StringSerializer
+import org.springframework.boot.micrometer.tracing.test.autoconfigure.AutoConfigureTracing
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.annotation.Import
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry
@@ -30,6 +33,7 @@ import kotlin.time.Duration.Companion.seconds
  */
 @Import(TestcontainersConfiguration::class)
 @SpringBootTest
+@AutoConfigureTracing // 17.04: 받은 traceparent 를 이어받는지 확인 (테스트에서는 기본으로 추적이 꺼져 있음)
 class PaymentSagaTest(
     private val paymentRepository: PaymentRepository,
     private val registry: KafkaListenerEndpointRegistry,
@@ -47,12 +51,14 @@ class PaymentSagaTest(
     }
     afterSpec { producer.close() }
 
-    fun publishOrderCreated(orderId: Long, totalAmount: Long) {
+    fun publishOrderCreated(orderId: Long, totalAmount: Long, traceparent: String? = null) {
         val json = """
             {"orderId":$orderId,"memberId":7,"totalAmount":$totalAmount,
              "orderLines":[{"productId":1,"productName":"키보드","quantity":2}],"orderedAt":"2026-12-05T10:00:00"}
         """.trimIndent()
-        producer.send(ProducerRecord(SagaTopics.ORDER_CREATED, "$orderId", json)).get()
+        val record = ProducerRecord(SagaTopics.ORDER_CREATED, "$orderId", json)
+        traceparent?.let { record.headers().add("traceparent", it.toByteArray()) }
+        producer.send(record).get()
     }
 
     fun statusesOf(orderId: Long) = paymentRepository.findAll().filter { it.orderId == orderId }.map { it.status }
@@ -88,6 +94,19 @@ class PaymentSagaTest(
             }
             statusesOf(4003) shouldBe listOf(PaymentStatus.APPROVED)
             readTopic(kafka, SagaTopics.PAYMENT_COMPLETED).count { it.key() == "4003" } shouldBe 1
+        }
+
+        it("메시지 헤더의 traceparent 를 이어받아, 발행하는 결제 완료 이벤트에도 같은 traceId 를 싣는다 (17.04)") {
+            val traceId = "4bf92f3577b34da6a3ce929d0e0e4736"
+            val parentSpanId = "00f067aa0ba902b7"
+            publishOrderCreated(orderId = 4005, totalAmount = 10_000, traceparent = "00-$traceId-$parentSpanId-01")
+
+            eventually(30.seconds) {
+                val header = readTopic(kafka, SagaTopics.PAYMENT_COMPLETED).single { it.key() == "4005" }
+                    .headers().lastHeader("traceparent").value().decodeToString()
+                header shouldMatch "00-$traceId-[0-9a-f]{16}-01"
+                header shouldNotContain parentSpanId // 같은 추적 안의 새 스팬 (리스너 처리)
+            }
         }
     }
 }) {

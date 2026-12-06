@@ -40,6 +40,10 @@ dependencies {
 	// Spring Cloud Bus (Kafka): config-service 가 방송한 리프레시 이벤트를 받아 스스로 설정 갱신
 	implementation("org.springframework.cloud:spring-cloud-starter-bus-kafka")
 	implementation("org.springframework.boot:spring-boot-starter-actuator")
+	// 분산 추적 (wikidocs 17.04): 요청마다 traceId·spanId 를 만들어 MDC(→ 로그 JSON)에 넣고, W3C traceparent 헤더로 다음 서비스에 넘긴다.
+	// Micrometer Tracing + OpenTelemetry 브리지. 내보내기(Zipkin·OTLP)는 아직 없음 → 로그 상관관계만
+	implementation("org.springframework.boot:spring-boot-micrometer-tracing-opentelemetry")
+	implementation("io.micrometer:micrometer-tracing-bridge-otel")
 	// Swagger UI: 각 서비스의 OpenAPI 문서를 게이트웨이에서 통합 제공
 	implementation("org.springdoc:springdoc-openapi-starter-webflux-ui:3.2.1")
 	// 코루틴과 Reactor 연동 (향후 사용)
@@ -52,6 +56,8 @@ dependencies {
 	runtimeOnly("io.jsonwebtoken:jjwt-jackson:0.13.0")
 
 	testImplementation("org.springframework.boot:spring-boot-starter-webflux-test")
+	// 테스트에서도 실제 Tracer 사용 (@AutoConfigureTracing. 기본은 테스트에서 추적 꺼짐)
+	testImplementation("org.springframework.boot:spring-boot-micrometer-tracing-test")
 	testImplementation("io.kotest:kotest-runner-junit5:$kotestVersion")
 	testImplementation("io.kotest:kotest-assertions-core:$kotestVersion")
 	testImplementation("io.kotest:kotest-extensions-spring:$kotestVersion")

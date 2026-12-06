@@ -13,7 +13,7 @@ import java.util.UUID
  * 발신함(outbox)의 이벤트 한 건 (wikidocs 11.04 트랜잭셔널 아웃박스)
  * 비즈니스 데이터와 같은 트랜잭션으로 저장되고, Debezium 이 WAL 에서 이 INSERT 를 읽어 Kafka 로 발행한다.
  * (컬럼 → Kafka: aggregate_id = 키, topic = 토픽, payload = 값, event_type·aggregate_type = 헤더.
- *  설정은 debezium/connectors/order-outbox.json)
+ *  traceparent = 헤더(17.04). 설정은 debezium/connectors/order-outbox.json)
  */
 @Entity
 @Table(name = "outbox")
@@ -35,6 +35,9 @@ class OutboxEvent(
     val payload: String,
 
     val createdAt: LocalDateTime = LocalDateTime.now(),
+
+    /** 추적 컨텍스트 (W3C traceparent, 17.04). Kafka 헤더 traceparent 로 나간다 */
+    val traceparent: String? = null,
 ) {
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
