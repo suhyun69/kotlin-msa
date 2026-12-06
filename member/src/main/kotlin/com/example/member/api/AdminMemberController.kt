@@ -22,5 +22,5 @@ class AdminMemberController(
     @ApiResponse(responseCode = "401", description = "토큰 없음/유효하지 않음 (게이트웨이)")
     @ApiResponse(responseCode = "403", description = "ADMIN 역할 없음 (게이트웨이)")
     @GetMapping
-    fun getAllMembers(): List<AdminMemberResponse> = memberService.getAllMembers()
+    suspend fun getAllMembers(): List<AdminMemberResponse> = memberService.getAllMembers()
 }

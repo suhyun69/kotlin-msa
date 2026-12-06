@@ -25,7 +25,7 @@ class MemberController(
     @ApiResponse(responseCode = "200", description = "가입 성공")
     @ApiResponse(responseCode = "409", description = "이미 가입된 이메일")
     @PostMapping("/join")
-    fun join(@RequestBody request: JoinMemberRequest): MemberResponse =
+    suspend fun join(@RequestBody request: JoinMemberRequest): MemberResponse =
         memberService.join(request)
 
     @Operation(summary = "로그인 (JWT 발급)")
@@ -33,14 +33,14 @@ class MemberController(
     @ApiResponse(responseCode = "200", description = "로그인 성공, accessToken 발급")
     @ApiResponse(responseCode = "401", description = "이메일 또는 비밀번호 불일치")
     @PostMapping("/login")
-    fun login(@RequestBody request: LoginRequest): LoginResponse =
+    suspend fun login(@RequestBody request: LoginRequest): LoginResponse =
         memberService.login(request)
 
     @Operation(summary = "내 정보 조회", description = "게이트웨이가 JWT 검증 후 추가한 X-Member-Id 헤더로 회원을 식별한다.")
     @ApiResponse(responseCode = "200", description = "조회 성공")
     @ApiResponse(responseCode = "401", description = "토큰 없음/유효하지 않음 (게이트웨이)")
     @GetMapping("/me")
-    fun me(
+    suspend fun me(
         @Parameter(hidden = true) // 클라이언트가 아닌 게이트웨이가 넣는 헤더
         @RequestHeader("X-Member-Id") memberId: Long,
     ): MemberResponse = memberService.getMember(memberId)
@@ -50,6 +50,6 @@ class MemberController(
     @ApiResponse(responseCode = "401", description = "토큰 없음/유효하지 않음 (게이트웨이)")
     @ApiResponse(responseCode = "404", description = "회원 없음")
     @GetMapping("/{memberId}")
-    fun getMember(@PathVariable memberId: Long): MemberResponse =
+    suspend fun getMember(@PathVariable memberId: Long): MemberResponse =
         memberService.getMember(memberId)
 }

@@ -9,7 +9,7 @@
 | 서비스 | 경로 | 설명 | 상태 |
 |---|---|---|---|
 | gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 05절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시, 프로파일) |
-| member | [`member/`](member) | 회원 API | 05장 05절 (역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
+| member | [`member/`](member) | 회원 API | 12장 03절 (WebFlux + 코루틴 `suspend` 컨트롤러·서비스, 역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
 | product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 11장 04절 (이벤트 발행: 트랜잭셔널 아웃박스 + Debezium, SAGA: 결제 완료 이벤트로 재고 차감, 성공/실패 이벤트 발행) |
 | order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 11장 04절 (SAGA: 주문 생성 이벤트로 시작 → 재고 차감 성공 시 확정·결제 거절/재고 실패 시 취소, CQRS 명령·조회 모델 분리 + 이벤트 프로젝터로 동기화, Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 이벤트 발행: 트랜잭셔널 아웃박스 + Debezium) |
 | payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 11장 04절 (이벤트 발행: 트랜잭셔널 아웃박스 + Debezium, SAGA: 주문 생성 이벤트로 자동 결제 → 결제 완료/실패 이벤트, 보상: 재고 차감 실패 시 결제 취소) |
@@ -98,7 +98,8 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 ## 기술 스택
 
 - Kotlin 2.4.21, Java 25
-- Spring Boot 4.2.0 (Spring MVC, Spring Data JPA, Actuator)
+- Spring Boot 4.2.0 (Spring MVC, Spring WebFlux(member), Spring Data JPA, Actuator)
+- Kotlin Coroutines (member의 `suspend` 컨트롤러·서비스, order의 백그라운드 감사 로그, 12.03)
 - Spring Cloud 2026.0.0 (Spring Cloud Gateway — WebFlux/Netty, Spring Cloud Consul Discovery, LoadBalancer, Spring Cloud Config, OpenFeign)
 - HashiCorp Consul 2.1 (서비스 디스커버리)
 - Spring Cloud Bus + Apache Kafka 4.3 (설정 변경 전파)
@@ -173,6 +174,8 @@ kotlin-msa/
 | [10.05](https://wikidocs.net/298609) | 코레오그래피 SAGA 전체 파이프라인: 주문 생성 → 결제 → 재고 차감 → 주문 확정 (+ 결제 거절 경로) | order, payment, product |
 | 11.01~11.03 | DB 선택, 최종 일관성, 이종 DB 동기화(Kafka Connect, Debezium) | 개념 절 (Debezium은 11.04에서 아웃박스 발행에 사용) |
 | [11.04](https://wikidocs.net/298676) | 트랜잭셔널 아웃박스: 이벤트를 `outbox` 테이블에 같은 트랜잭션으로 저장 → Debezium CDC가 Kafka로 발행 | order, payment, product, docker-compose |
+| 12.01~12.02 | WebFlux·Reactive Streams, 코루틴이 Reactive보다 나은 이유 | 개념 절 |
+| [12.03](https://wikidocs.net/298681) | Spring Boot + 코루틴: member를 WebFlux + `suspend` 함수로 전환(JPA는 `Dispatchers.IO`), order에 `CoroutineScope.launch` 감사 로그 | member, order |
 
 ## 빠른 시작
 
@@ -359,6 +362,13 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | outbox 행 삭제 | (선택) 발행 후 삭제 | `OutboxCleaner`가 7일(`outbox.retention`) 지난 행을 1시간마다 삭제 | Debezium은 WAL을 읽으므로 언제 지워도 발행에 영향 없음. 며칠은 남겨 무엇이 나갔는지 확인 |
 | 커넥터 등록 | (Kafka Connect REST 예시) | 설정 파일 `debezium/connectors/*.json` + `make up`이 `register.sh`로 PUT (멱등) | outbox 테이블(Flyway)이 생긴 뒤 등록해야 함 |
 | 테스트 | - | Testcontainers로 Postgres(`wal_level=logical`)·Kafka·Debezium Connect를 띄우고 저장소의 커넥터 설정을 그대로 등록 | 이벤트가 운영과 같은 경로(outbox → Debezium → Kafka)로 나가는지 검증 |
+| 12.03 member의 DB 접근 | `memberRepository.save`를 suspend로 가정 (실제로는 12.04 R2DBC 전까지 없음) | 블로킹 JPA를 `BlockingTransactions`로 `Dispatchers.IO`에서 실행 | Netty 이벤트 루프 스레드에서 JDBC를 부르면 그동안 다른 요청을 전혀 처리하지 못함 |
+| 12.03 트랜잭션 | `@Transactional`을 뺌 (트랜잭션 없음) | `TransactionTemplate`으로 한 IO 스레드 안에서 트랜잭션 (`write`/`read`) | `@Transactional`은 suspend 함수에 쓸 수 없지만(JPA 트랜잭션은 스레드에 묶임) 중복 확인 + 저장은 한 트랜잭션이어야 함 |
+| 12.03 BCrypt | (언급 없음) | 해시·검증을 `Dispatchers.Default`(CPU 작업용)에서 | BCrypt는 일부러 느린 CPU 작업(수십~수백 ms)이라 이벤트 루프를 막음 |
+| 12.03 감사 로그 스코프 | 서비스마다 `CoroutineScope(Dispatchers.IO)` | Bean 하나(`ApplicationCoroutineScope`): `SupervisorJob` + 예외 핸들러 + 종료 시 실행 중 작업을 5초까지 기다린 뒤 취소 | 직접 만든 스코프는 한 작업의 예외로 스코프 전체가 취소되고, 앱 종료 때 작업이 조용히 끊김 |
+| 12.03 감사 로그 시점 | `createOrder` 안에서 `launch` | 주문 커밋 후(`@TransactionalEventListener(AFTER_COMMIT)`)에 `launch` | 트랜잭션 안에서 launch 하면 롤백된 주문도 감사 로그가 남음 |
+| 12.03 order 웹 스택 | `createOrder`를 suspend로 | order는 Spring MVC·JPA 그대로, 감사 로그만 코루틴 | 책도 WebFlux 전환은 member만 다룸. order는 Feign·JPA·Resilience4j가 모두 블로킹 |
+| 12.03 member 테스트 | - | MockMvc → `WebTestClient`, 서비스 단위 테스트는 그대로 (Kotest 테스트 블록이 코루틴이라 suspend 함수를 바로 호출) | MockMvc는 서블릿 전용 |
 | 컨트롤러 | "분리할 수도 있다" | `OrderCommandController`(POST·PATCH) / `OrderQueryController`(GET)로 분리 | 같은 경로(`/api/v1/orders`), 메서드로 역할 구분 |
 | 이벤트 클래스 위치 | 공통 모듈 또는 각 서비스 | 구독하는 서비스(`shipping/event/OrderPaidEvent`)에 필요한 필드만 정의 | 서비스 간 공유 라이브러리 결합을 피함 (JSON으로 주고받음) |
 | DB 공통 설정 | 서비스마다 반복 | JPA·Flyway 설정은 `application.yml`, prod DB 접속 정보(`${DB_URL}` 등)는 `application-prod.yml`에 한 번만 | DB를 쓰는 서비스가 5개로 늘어 중복 제거 |
@@ -609,12 +619,42 @@ docker compose up -d consul kafka config-service   # 서비스 디스커버리 +
 ```
 member/src/main/kotlin/com/example/member
 ├── MemberApplication.kt   # @EnableJpaAuditing
-├── api/                   # Controller, DTO(+변환 확장 함수), 예외 처리
+├── api/                   # suspend Controller, DTO(+변환 확장 함수), 예외 처리
 ├── auth/                  # JwtProvider(JWT 발급, roles 클레임), PasswordEncoder(BCrypt), AdminInitializer(관리자 생성)
 ├── config/                # OpenAPI 설정 (Bearer 인증 스키마)
-├── service/               # 비즈니스 로직 (가입, 로그인, 조회)
+├── service/               # 비즈니스 로직 (가입, 로그인, 조회), suspend 함수
+├── support/               # BlockingTransactions (블로킹 JPA → Dispatchers.IO + 트랜잭션, 12.03)
 └── domain/                # BaseEntity, Member 엔티티, Role, MemberRepository
 member/src/main/resources/db/migration   # Flyway 마이그레이션 SQL
+```
+
+### WebFlux + 코루틴 (12.03)
+
+member는 Spring MVC(Tomcat, 요청당 스레드) 대신 **WebFlux(Netty, 적은 수의 이벤트 루프 스레드)** 위에서 돕니다. 컨트롤러·서비스는 `Mono`/`Flux` 대신 `suspend` 함수로 씁니다. Spring이 suspend 함수를 리액티브 파이프라인에 연결해 주므로 코드는 블로킹 버전과 거의 같습니다.
+
+```kotlin
+@PostMapping("/join")
+suspend fun join(@RequestBody request: JoinMemberRequest): MemberResponse = memberService.join(request)
+
+suspend fun join(request: JoinMemberRequest): MemberResponse {
+    val hashed = withContext(Dispatchers.Default) { passwordEncoder.encode(request.password)!! }  // CPU 작업
+    return tx.write {                                                                              // Dispatchers.IO + 트랜잭션
+        if (memberRepository.findByEmail(request.email) != null) throw IllegalArgumentException("이미 가입된 이메일입니다: …")
+        memberRepository.save(request.toEntity(hashed)).toResponse()
+    }
+}
+```
+
+- 이벤트 루프 스레드는 몇 개뿐이라, 거기서 스레드를 붙잡는 일을 하면 그동안 모든 요청이 멈춥니다. 그래서 블로킹 작업은 다른 스레드 풀로 옮깁니다.
+  - JPA(JDBC): `BlockingTransactions.write`/`read` → `Dispatchers.IO`에서 `TransactionTemplate`으로 실행. 코루틴은 결과를 기다리는 동안 스레드를 놓습니다.
+  - BCrypt: `Dispatchers.Default` (CPU 작업용, 코어 수만큼)
+- `@Transactional`은 suspend 함수에 쓰지 않습니다. JPA 트랜잭션은 스레드에 묶이는데 코루틴은 중간에 스레드가 바뀔 수 있습니다. 블로킹 블록 하나를 한 스레드에서 트랜잭션으로 감쌉니다.
+- 아직 DB 드라이버가 블로킹이라 논블로킹의 이점은 일부입니다. (IO 스레드 수만큼만 동시에 DB 작업) 12.04에서 R2DBC로 바꾸면 DB까지 논블로킹이 됩니다.
+- 관리자 계정 생성(`AdminInitializer`)은 기동 시 한 번 도는 `ApplicationRunner`라 그대로 블로킹 + `@Transactional`입니다.
+- 예외 처리(`@RestControllerAdvice` + `ProblemDetail`), 헤더 누락 400, OpenAPI(springdoc webflux)는 전과 같습니다.
+
+```bash
+make logs s=member   # → Netty started on port 8080 (http)   (전: Tomcat started on port 8080)
 ```
 
 ### 로컬 실행 (IDE / Gradle)
@@ -655,9 +695,11 @@ cd member
 |---|---|---|---|
 | 단위 | `service/MemberServiceTest` | `BehaviorSpec` (Given/When/Then) | MockK로 `MemberRepository` 대체 (가입·로그인·조회, roles 클레임) |
 | 단위 | `auth/AdminInitializerTest` | `DescribeSpec` | 관리자 계정 생성/중복 생략/미설정 시 생략 |
-| 통합 | `api/MemberControllerTest` | `DescribeSpec` (describe/context/it) | `@SpringBootTest` + MockMvc + PostgreSQL 컨테이너 |
+| 통합 | `api/MemberControllerTest` | `DescribeSpec` (describe/context/it) | `@SpringBootTest` + `WebTestClient` + PostgreSQL 컨테이너 (리액티브 웹 애플리케이션으로 뜨는지, 헤더 없으면 400, 404 `ProblemDetail` 포함) |
+| 통합 | `support/BlockingTransactionsTest` | `DescribeSpec` | JPA 블록이 `Dispatchers.IO` 스레드·쓰기/읽기 전용 트랜잭션에서 실행, 예외 시 롤백 |
 | 통합 | `auth/JwtProviderRefreshTest` | `DescribeSpec` | `jwt.expiration`을 바꾸고 리프레시하면 로그인 응답의 `expiresIn`이 3600 → 7200 |
 
+- 서비스가 suspend 함수지만 Kotest의 테스트 블록이 코루틴이라 그대로 호출합니다. 단위 테스트에서는 트랜잭션 매니저를 MockK relaxed mock으로 넣습니다.
 - Kotest 전역 설정은 `src/test/kotlin/io/kotest/provided/ProjectConfig.kt`에 있으며, `SpringExtension`이 스펙 생성자에 스프링 빈을 주입합니다.
 - Kotlin 확장 함수(`findByIdOrNull` 등)는 MockK로 직접 모킹할 수 없으므로, 내부에서 호출되는 `findById`를 모킹합니다.
 
@@ -769,6 +811,23 @@ docker compose start connect
 
 상태 전이: `CREATED → PAID → SHIPPING → DELIVERED`, 취소는 `CREATED`·`PAID`에서만 (`→ CANCELLED`). 그 외 전이는 409.
 상품명·단가는 주문 시점의 스냅샷으로 저장합니다. (지금은 클라이언트 값을 그대로 저장)
+
+#### 감사 로그: 백그라운드 코루틴 (12.03)
+
+주문이 생성되면 응답을 기다리게 하지 않고 별도 코루틴으로 감사 로그를 남깁니다.
+
+```
+OrderService.createOrder ─ 커밋 ─▶ OrderAuditListener (@TransactionalEventListener AFTER_COMMIT)
+    ─▶ applicationScope.launch { auditLogService.record("ORDER_CREATED", …) }  ← 즉시 반환, API 응답은 기다리지 않음
+```
+
+- `ApplicationCoroutineScope`(Bean): `SupervisorJob`(한 작업이 실패해도 다른 작업·스코프는 유지) + `Dispatchers.IO` + 예외는 에러 로그로. 앱이 종료될 때 실행 중인 작업을 최대 5초 기다린 뒤 취소합니다.
+- 커밋 후에 launch 하므로 롤백된 주문은 감사 로그가 남지 않습니다. 감사 로그가 실패해도 주문에는 영향이 없습니다. (최선을 다해 남김, 잃으면 안 되는 일은 11.04 아웃박스처럼 DB에 같이 저장)
+- 로그는 전용 로거 `audit`로 남깁니다. order의 나머지(웹·JPA·Feign)는 블로킹 Spring MVC 그대로입니다.
+
+```bash
+make logs s=order   # → [atcher-worker-1] audit : [Audit] Action: ORDER_CREATED, Details: Order 1 created by member 2 (total 50000)
+```
 
 #### 명령(Command) 모델 (CQRS, 09.02)
 
@@ -1114,6 +1173,6 @@ cd order && ./gradlew bootRun     # DB 기본 주소: localhost:5435/order (conf
 | 서비스 | DB (호스트 포트) | 마이그레이션 | 테스트 |
 |---|---|---|---|
 | product | `product` (5434) | V1 `products` / V2 `stock_deductions` (재고 차감 멱등성) / V3 `outbox` | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404), `StockSagaTest`(Testcontainers Kafka: 결제 완료 이벤트 → 여러 상품 재고 차감·성공 이벤트, 하나라도 부족하면 아무것도 차감 안 하고 실패 이벤트(사유), 판매 중지·없는 상품도 실패 이벤트, 중복 이벤트는 한 번만 차감) |
-| order | `order` (5435) | V1 `orders`, `order_items` / V2 `order_summaries` (읽기 모델, 기존 주문 이관) / V3 읽기 모델 재동기화 / V4 `cancel_reason` / V5 `outbox` | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문 목록은 읽기 모델에서 최신순·요약 필드만, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `OrderCompensationTest`(재고 차감 실패 이벤트 → 주문 취소·사유·목록 반영, PAID 주문도 취소, 중복 이벤트는 첫 사유 유지), `OutboxTest`(주문과 이벤트가 한 트랜잭션으로 outbox에 저장, Debezium이 그 토픽으로 발행(키·값·헤더), 한 트랜잭션의 이벤트는 저장 순서대로, 롤백된 변경은 outbox에도 없음, 트랜잭션 밖 저장은 예외, 7일 지난 행만 정리), `OrderSagaTest`(재고 차감 성공 → PAID·배송용 결제 완료 이벤트·목록 반영, 중복 이벤트는 한 번만 확정, 취소된 주문은 DLT, 결제 거절 → 사유와 함께 취소), `OrderProjectorTest`(주문 생성 → 잠시 뒤 목록에 요약, 결제 → 취소가 차례로 반영, 상태 변경이 생성보다 먼저 와도 재시도로 반영, 중복 생성은 하나만, 끝내 없는 주문은 DLT), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
+| order | `order` (5435) | V1 `orders`, `order_items` / V2 `order_summaries` (읽기 모델, 기존 주문 이관) / V3 읽기 모델 재동기화 / V4 `cancel_reason` / V5 `outbox` | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문 목록은 읽기 모델에서 최신순·요약 필드만, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `OrderCompensationTest`(재고 차감 실패 이벤트 → 주문 취소·사유·목록 반영, PAID 주문도 취소, 중복 이벤트는 첫 사유 유지), `OutboxTest`(주문과 이벤트가 한 트랜잭션으로 outbox에 저장, Debezium이 그 토픽으로 발행(키·값·헤더), 한 트랜잭션의 이벤트는 저장 순서대로, 롤백된 변경은 outbox에도 없음, 트랜잭션 밖 저장은 예외, 7일 지난 행만 정리), `OrderSagaTest`(재고 차감 성공 → PAID·배송용 결제 완료 이벤트·목록 반영, 중복 이벤트는 한 번만 확정, 취소된 주문은 DLT, 결제 거절 → 사유와 함께 취소), `OrderProjectorTest`(주문 생성 → 잠시 뒤 목록에 요약, 결제 → 취소가 차례로 반영, 상태 변경이 생성보다 먼저 와도 재시도로 반영, 중복 생성은 하나만, 끝내 없는 주문은 DLT), `OrderAuditTest`(단위: 감사 로그를 기다리지 않고 바로 반환·백그라운드에서 기록, 한 작업이 실패해도 스코프 유지, 종료 시 실행 중 작업을 기다림·제한 시간 넘으면 취소), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
 | payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) / V2 `outbox` | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제), `PaymentCompensationTest`(Testcontainers Kafka: 재고 차감 실패 이벤트 → 승인 결제 취소, 중복 이벤트는 한 번만, 결제 없는 주문은 DLT), `PaymentSagaTest`(주문 생성 이벤트 → 승인·결제 완료 이벤트(상품·수량 포함), 한도 초과 → `FAILED`·결제 실패 이벤트, 중복 이벤트는 한 번만 결제) |
 | shipping | `shipping` (5437) | V1 `shipments` (주문 ID 유니크) | `ShipmentTest`(상태 전이), `ShipmentControllerTest`(생성·중복 409·발송·완료·고객 추적), `ShippingEventConsumerTest`(Testcontainers Kafka에 일반 `KafkaProducer`로 키 + JSON 발행 → 배송 `READY` 생성, 중복 이벤트는 하나만, 처리 실패는 3번 시도 후 DLT(실패 원인 헤더)·다음 메시지 정상 처리, 깨진 JSON은 원본 그대로 DLT) |

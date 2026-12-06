@@ -7,6 +7,7 @@ import com.example.member.auth.JwtProvider
 import com.example.member.domain.Member
 import com.example.member.domain.MemberRepository
 import com.example.member.domain.Role
+import com.example.member.support.BlockingTransactions
 import io.jsonwebtoken.Jwts
 import io.jsonwebtoken.security.Keys
 import io.kotest.assertions.throwables.shouldThrow
@@ -21,17 +22,20 @@ import io.mockk.verify
 import jakarta.persistence.EntityNotFoundException
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder
 import org.springframework.test.util.ReflectionTestUtils
+import org.springframework.transaction.PlatformTransactionManager
 import java.time.Duration
 import java.util.Optional
 
-/** 단위 테스트: MemberRepository 를 MockK 로 대체하고 MemberService 로직만 검증한다. */
+/** 단위 테스트: MemberRepository 를 MockK 로 대체하고 MemberService 로직만 검증한다. (서비스가 suspend 함수라도 Kotest 테스트 블록은 코루틴이라 그대로 호출) */
 private const val SECRET = "test-secret-key-for-unit-tests-must-be-at-least-256-bits"
 
 class MemberServiceTest : BehaviorSpec({
     val memberRepository = mockk<MemberRepository>()
     val passwordEncoder = BCryptPasswordEncoder()
     val jwtProvider = JwtProvider(SECRET, Duration.ofHours(1))
-    val memberService = MemberService(memberRepository, passwordEncoder, jwtProvider)
+    // 트랜잭션 매니저는 가짜(relaxed mock): 단위 테스트에서는 트랜잭션 경계가 아니라 서비스 로직만 본다
+    val tx = BlockingTransactions(mockk<PlatformTransactionManager>(relaxed = true))
+    val memberService = MemberService(memberRepository, passwordEncoder, jwtProvider, tx)
 
     afterTest {
         clearMocks(memberRepository)

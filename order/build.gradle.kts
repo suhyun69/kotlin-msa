@@ -56,6 +56,8 @@ dependencies {
 	// 코틀린 data class (역)직렬화용 Jackson 모듈 (Boot 4 = Jackson 3)
 	implementation("tools.jackson.module:jackson-module-kotlin")
 	implementation("org.jetbrains.kotlin:kotlin-reflect")
+	// 코루틴: 요청과 무관한 백그라운드 작업(감사 로그)을 스레드를 막지 않고 실행 (12.03)
+	implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core")
 	implementation("org.jetbrains.kotlin:kotlin-stdlib")
 	// Flyway 스키마 마이그레이션 (PostgreSQL)
 	implementation("org.springframework.boot:spring-boot-starter-flyway")

@@ -29,9 +29,11 @@ dependencyManagement {
 }
 
 dependencies {
-	// Spring MVC, 내장 Tomcat, JSON(Jackson)
-	implementation("org.springframework.boot:spring-boot-starter-webmvc")
-	// JPA (03.02절에서 사용)
+	// Spring WebFlux, 내장 Netty, JSON(Jackson) - 12.03 에서 Spring MVC(Tomcat) 대신 논블로킹 스택으로
+	implementation("org.springframework.boot:spring-boot-starter-webflux")
+	// 코루틴 ↔ 리액터(WebFlux) 연결: suspend 컨트롤러를 Mono 로 바꿔 실행
+	implementation("org.jetbrains.kotlinx:kotlinx-coroutines-reactor")
+	// JPA (03.02절에서 사용). 블로킹이라 12.03 에서는 Dispatchers.IO 로 감싸 쓰고, 12.04 에서 R2DBC 로 교체 예정
 	implementation("org.springframework.boot:spring-boot-starter-data-jpa")
 	// Consul 헬스 체크 대상(/actuator/health)
 	implementation("org.springframework.boot:spring-boot-starter-actuator")
@@ -56,9 +58,10 @@ dependencies {
 	runtimeOnly("io.jsonwebtoken:jjwt-impl:0.13.0")
 	runtimeOnly("io.jsonwebtoken:jjwt-jackson:0.13.0")
 	// OpenAPI 스펙(/v3/api-docs) 생성. UI는 게이트웨이의 Swagger UI에서 통합 제공
-	implementation("org.springdoc:springdoc-openapi-starter-webmvc-api:3.2.1")
+	implementation("org.springdoc:springdoc-openapi-starter-webflux-api:3.2.1")
 	testImplementation("org.springframework.boot:spring-boot-starter-actuator-test")
-	testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
+	// WebTestClient (MockMvc 대신)
+	testImplementation("org.springframework.boot:spring-boot-starter-webflux-test")
 	// 통합 테스트용 PostgreSQL 컨테이너
 	testImplementation("org.springframework.boot:spring-boot-testcontainers")
 	testImplementation("org.testcontainers:testcontainers-junit-jupiter")
