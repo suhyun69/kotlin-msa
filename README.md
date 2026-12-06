@@ -19,6 +19,7 @@
 | kafka | `docker-compose.yml` | 메시지 브로커 (Spring Cloud Bus 전파 + 주문 이벤트·SAGA, KRaft 단일 노드) | 05장 04절, 08장 04절, 10장 05절 |
 | connect | `docker-compose.yml`, [`debezium/`](debezium) | Debezium (Kafka Connect): order·payment·product DB의 `outbox` 테이블 → Kafka 발행, product `products` 변경 → 캐시 무효화 (13.05) | 11장 04절, 13장 05절 |
 | redis | `docker-compose.yml` | 분산 캐시: product의 상품 상세 (`products::{id}`) | 13장 02절 |
+| elasticsearch · fluent-bit · kibana | `docker-compose.yml` (`logging` 프로파일), [`logging/`](logging) | 중앙 로그(EFK): Fluent Bit이 컨테이너 로그 파일에서 서비스 ECS 로그를 모아 Elasticsearch에 저장, Kibana(5601)로 검색. `make up-logging`으로 따로 기동 | 17장 03절 |
 
 ```
                     config-service :8888 ── ⓪ 기동 시 설정 제공 ──┬───────────────────┐
@@ -109,6 +110,7 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 - PostgreSQL 17, Flyway
 - Redis 8 + Spring Cache 추상화 (`@Cacheable`·`@CacheEvict`, Spring Data Redis·Lettuce): product 상품 상세 캐시 (13.02)
 - 로깅: Logback + Spring Boot 구조화된 로깅(`logging.structured.format.console=ecs`, Elastic Common Schema JSON), SLF4J 2 fluent API `addKeyValue` (17.01)
+- 중앙 로그(EFK): Elasticsearch 9.5 (내장 `logs` 데이터 스트림·LogsDB), Fluent Bit 5.2, Kibana 9.5 (17.03)
 - Gradle 9.9 (Kotlin DSL)
 - Docker Compose
 - API 문서: springdoc-openapi 3 (Swagger UI)
@@ -186,6 +188,8 @@ kotlin-msa/
 | [13.03](https://wikidocs.net/298683) | Redis 활용: 캐시 JSON 직렬화·캐시별 TTL(13.02에서 적용), 기본 TTL 5분·등록된 캐시만 허용 보강. gateway 세션 캐시(Spring Session)는 적용 안 함 (JWT 무상태) | product |
 | [13.05](https://wikidocs.net/298686) | 이벤트 기반 캐시 무효화: Debezium CDC로 `products` 변경 → Kafka → product가 Redis 캐시 삭제 (`@CacheEvict`와 함께) | product, debezium |
 | [17.01](https://wikidocs.net/299168) | 구조화된 로깅: docker-compose에서 모든 서비스 로그를 한 줄 JSON(ECS)으로, 주요 비즈니스 로그에 `orderId`·`amount` 같은 키-값 필드 | 전 서비스, docker-compose |
+| [17.02](https://wikidocs.net/299169) | 로그 수집기(Fluentd/Logstash)와 저장소(Elasticsearch) | 개념 절 (17.03에서 Fluent Bit + Elasticsearch로 구성) |
+| [17.03](https://wikidocs.net/299170) | 중앙 로그 검색: Elasticsearch + Fluent Bit + Kibana(EFK)를 compose `logging` 프로파일로, Kibana Discover에서 `orderId`로 서비스 횡단 검색 | docker-compose, logging |
 
 ## 빠른 시작
 
@@ -214,6 +218,8 @@ make up
 | `make ps` | 컨테이너 상태 |
 | `make db` | psql 접속 (기본 member, `make db s=order`처럼 서비스 지정) |
 | `make connectors` | Debezium 커넥터 상태 (`RUNNING`이어야 이벤트가 나감) |
+| `make up-logging` | 중앙 로그(EFK) 기동 + Kibana 데이터 뷰 등록 (메모리 약 2GB 추가, [로그](#로그-구조화된-로깅-1701) 참고) |
+| `make down-logging` | 중앙 로그만 중지 (수집한 로그는 유지) |
 
 호스트 포트 기본값과 변경용 환경변수:
 
@@ -229,6 +235,7 @@ make up
 | kafka (호스트용 리스너) | `9094` | `KAFKA_PORT` |
 | connect (Kafka Connect REST) | `8086` | `CONNECT_PORT` |
 | redis | `6379` | `REDIS_PORT` |
+| elasticsearch / kibana (`make up-logging`) | `9200` / `5601` | `ELASTICSEARCH_PORT` / `KIBANA_PORT` |
 
 ```bash
 GATEWAY_PORT=9000 make up
@@ -402,6 +409,12 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 17.01 키-값 필드 | `StructuredArguments.kv("orderId", id)` (logstash 전용) | SLF4J 2 fluent API `log.atInfo().addKeyValue("orderId", id).log(...)`. 메시지는 사람이 읽는 문장 그대로 두고 필드를 덧붙임 | 표준 SLF4J API라 인코더에 묶이지 않음. Boot의 ECS·Logstash 포맷터 모두 키-값 쌍을 JSON 최상위 필드로 출력 |
 | 17.01 적용 범위 | 프로파일(`prod`)로 JSON/텍스트 전환 | docker-compose의 환경 변수(`LOGGING_STRUCTURED_FORMAT_CONSOLE`)로만 JSON. IDE·`bootRun`·테스트는 텍스트 그대로 | 로그 수집기가 읽는 곳(컨테이너 stdout)만 JSON이면 됨. dev 프로파일로 띄운 compose에서도 JSON을 확인할 수 있음 |
 | 17.01 MDC·traceId | MDC에 `traceId` 넣는 필터 | 이번에는 없음 (gateway의 요청 ID는 필드 `requestId`로만) | 분산 추적(Micrometer Tracing)이 traceId를 MDC에 자동으로 넣음 → 17.04/19장에서. ECS 포맷터는 MDC도 필드로 출력하므로 그때 코드 변경 없음 |
+| 17.03 배포 | 쿠버네티스에 Helm 차트 3개 (Elasticsearch·Kibana 8.5.1, Fluentd DaemonSet) | docker-compose `logging` 프로파일 (Elasticsearch·Kibana 9.5.7, Fluent Bit 5.2.1), `make up-logging`으로 따로 기동 | 쿠버네티스를 쓰지 않음. EFK가 메모리를 약 2GB 더 써서 Docker 8GB에서 항상 띄우면 빠듯함 → 필요할 때만 |
+| 17.02·17.03 수집기 | Fluentd (Ruby, DaemonSet) | Fluent Bit (C, 메모리 약 10MB) 한 컨테이너가 `/var/lib/docker/containers/*/*-json.log`를 tail | 같은 Fluentd 계열(CNCF)의 경량 버전. 노드의 컨테이너 로그 파일을 읽는 방식은 DaemonSet과 같고, 서비스 쪽 변경(로깅 드라이버 등)이 없음 |
+| 17.03 수집 대상 | 모든 컨테이너 로그 | ECS JSON 줄만 (`ecs.version`이 있는 것). Kafka·Postgres·Kibana 등 텍스트 로그는 버림 | 검색할 필드가 있는 우리 서비스 로그만 저장. 텍스트 로그는 `docker compose logs`로 |
+| 17.03 인덱스 | (values 파일에 맡김. 보통 `fluentd-YYYY.MM.DD` 일별 인덱스) | 데이터 스트림 `logs-msa-default` (Elasticsearch 내장 `logs` 템플릿: ECS 매핑, LogsDB 압축, 수명 주기 관리) | `logs-*-*` 이름만 맞추면 템플릿·매핑을 따로 만들 필요 없음. `orderId`·`latencyMs`는 숫자로 매핑돼 범위 검색 가능 |
+| 17.03 보안·자원 | (차트 기본값: 인증·TLS 켬) | Elasticsearch 보안 끔(개발용), 힙 512MB, Kibana Node 힙 768MB | 로컬 학습용. 운영에서는 인증·TLS 필수 |
+| 17.03 Kibana 준비 | 화면에서 인덱스 패턴 직접 생성 | `logging/setup-kibana.sh`가 API로 데이터 뷰 `MSA 로그`(`logs-msa-*`)를 만들고 기본값으로 지정 | `make up-logging` 직후 바로 Discover에서 검색 |
 | 13.05 오류 처리 | 모든 예외를 잡아 로그 | 키에 ID가 없으면 건너뜀, Redis 오류는 `ErrorLoggingCacheWriter`가 로그만 (놓치면 TTL), 그 밖은 공통 재시도 후 `.dlt` | 13.02와 같은 기준 |
 | 12.03 member 테스트 | - | MockMvc → `WebTestClient`, 서비스 단위 테스트는 그대로 (Kotest 테스트 블록이 코루틴이라 suspend 함수를 바로 호출) | MockMvc는 서블릿 전용 |
 | 12.04 역할 저장 | (언급 없음. 책의 `Member`에는 역할이 없음) | `member_roles` 테이블 → `members.roles VARCHAR(20)[]` 배열 컬럼 (V4가 기존 역할을 옮기고 테이블 삭제) | R2DBC는 `@ElementCollection` 같은 컬렉션 테이블·연관관계를 매핑하지 않음. 회원 한 행에 역할을 같이 두면 조회 한 번으로 끝남 |
@@ -449,6 +462,44 @@ docker compose logs --no-log-prefix gateway | grep '^{' | jq -c 'select(.latency
 
 # 경고 이상만
 docker compose logs --no-log-prefix product | grep '^{' | jq -c 'select(.log.level == "WARN" or .log.level == "ERROR")'
+```
+
+### 중앙 로그 검색: EFK (17.03)
+
+서비스가 여러 개라 `docker compose logs`로는 주문 하나를 따라가기 번거롭습니다. 로그를 한곳(Elasticsearch)에 모아 Kibana에서 검색합니다.
+
+```
+서비스 stdout (ECS JSON) → Docker json-file 로그 파일 → Fluent Bit (tail, ECS 줄만) → Elasticsearch (logs-msa-default) → Kibana :5601
+```
+
+```bash
+make up          # 서비스 스택 (먼저 또는 나중에 켜도 됨: Fluent Bit 이 쌓여 있던 로그부터 읽음)
+make up-logging  # Elasticsearch + Fluent Bit + Kibana, 데이터 뷰 등록
+```
+
+- 설정: [`logging/fluent-bit.yaml`](logging/fluent-bit.yaml) (수집·필터·전송), [`logging/parsers.yaml`](logging/parsers.yaml), [`logging/setup-kibana.sh`](logging/setup-kibana.sh)
+- Fluent Bit은 어디까지 읽었는지 볼륨(`fluent-bit-state`)에 기록하므로 재시작해도 같은 로그를 다시 보내지 않습니다. Elasticsearch가 늦게 떠도 파일 버퍼에 쌓아 두었다 보냅니다.
+- 메모리: Elasticsearch 약 1GB, Kibana 약 0.9GB, Fluent Bit 약 10MB. 다 쓰면 `make down-logging`.
+
+Kibana Discover(http://localhost:5601/app/discover, 데이터 뷰 `MSA 로그`)의 검색창(KQL) 예:
+
+| 검색 | 의미 |
+|---|---|
+| `orderId: 6` | 주문 6이 order → payment → product → order → shipping을 거친 로그 (시간순) |
+| `service.name: gateway-service and latencyMs >= 500` | 게이트웨이에서 500ms 넘게 걸린 요청 |
+| `log.level: (WARN or ERROR)` | 경고·에러만 |
+| `service.name: payment-service and reason: *` | 결제 거절·실패 (사유 필드가 있는 로그) |
+
+Elasticsearch에 직접 물어볼 수도 있습니다.
+
+```bash
+curl -s 'localhost:9200/logs-msa-*/_search' -H 'Content-Type: application/json' -d '{
+  "query": {"term": {"orderId": 6}}, "sort": [{"@timestamp": "asc"}],
+  "_source": ["@timestamp", "service.name", "message"]}' | jq -c '.hits.hits[]._source'
+
+# 서비스별 로그 수
+curl -s 'localhost:9200/logs-msa-*/_search' -H 'Content-Type: application/json' \
+  -d '{"size":0,"aggs":{"svc":{"terms":{"field":"service.name"}}}}' | jq -c '.aggregations.svc.buckets'
 ```
 
 ## API 문서 (Swagger UI)

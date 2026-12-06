@@ -1,0 +1,14 @@
+parsers:
+  # Docker json-file 드라이버의 한 줄
+  - name: docker
+    format: json
+    time_key: time
+    time_format: "%Y-%m-%dT%H:%M:%S.%L"
+    time_keep: off
+
+  # Spring Boot ECS 로그 (17.01): @timestamp 를 레코드 시각으로, 필드는 그대로 둠
+  - name: ecs_json
+    format: json
+    time_key: "@timestamp"
+    time_format: "%Y-%m-%dT%H:%M:%S.%LZ"
+    time_keep: on

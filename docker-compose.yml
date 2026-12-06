@@ -352,9 +352,66 @@ services:
     ports:
       - "${GATEWAY_PORT:-8080}:8080"
 
+  # ─── 중앙 로그 (wikidocs 17.02·17.03): EFK = Elasticsearch + Fluent Bit + Kibana ───
+  # 메모리를 1.5GB 넘게 더 쓰므로 프로파일로 분리: make up-logging (또는 docker compose --profile logging up -d)
+  # 서비스 쪽 변경은 없다. Fluent Bit 이 Docker 가 남기는 컨테이너 로그 파일을 읽는다 (책의 DaemonSet 이 노드의 로그 파일을 읽는 것과 같은 방식)
+
+  # 로그 저장소·검색 엔진. 개발용 단일 노드, 보안(인증·TLS) 끔
+  elasticsearch:
+    image: elasticsearch:9.5.7
+    profiles: [logging]
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports:
+      - "${ELASTICSEARCH_PORT:-9200}:9200" # REST API (curl 로 직접 검색)
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+  # 로그 수집기: 모든 컨테이너의 json-file 로그 → ECS JSON 만 골라 → Elasticsearch (설정: logging/fluent-bit.yaml)
+  fluent-bit:
+    image: fluent/fluent-bit:5.2.1
+    profiles: [logging]
+    command: ["/fluent-bit/bin/fluent-bit", "-c", "/fluent-bit/etc/fluent-bit.yaml"]
+    volumes:
+      - ./logging/fluent-bit.yaml:/fluent-bit/etc/fluent-bit.yaml:ro
+      - ./logging/parsers.yaml:/fluent-bit/etc/parsers.yaml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro # Docker Desktop 에서는 Linux VM 안의 경로
+      - fluent-bit-state:/fluent-bit/state # 읽은 위치(tail.db)·전송 대기 버퍼
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+  # 로그 검색·시각화 UI: http://localhost:5601 (Discover)
+  kibana:
+    image: kibana:9.5.7
+    profiles: [logging]
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      TELEMETRY_OPTIN: "false"
+      NODE_OPTIONS: --max-old-space-size=768 # 기본은 1.5GB 가까이 씀. Docker 8GB 에 전체 스택을 같이 올리기 위해 제한
+    ports:
+      - "${KIBANA_PORT:-5601}:5601"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:5601/api/status | grep -q '\"level\":\"available\"' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
 volumes:
   member-db-data:
   product-db-data:
   order-db-data:
   payment-db-data:
   shipping-db-data:
+  es-data:
+  fluent-bit-state:

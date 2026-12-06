@@ -1,0 +1,54 @@
+# 로그 수집기 (wikidocs 17.02·17.03): 책의 Fluentd DaemonSet 대신 Fluent Bit 한 컨테이너
+#
+# 컨테이너 stdout → Docker json-file 로그(/var/lib/docker/containers/<id>/<id>-json.log)
+#   → tail 로 읽기 → 각 줄의 log 문자열을 JSON 으로 풀기 → ECS 로그(우리 서비스)만 남김
+#   → Elasticsearch 데이터 스트림 logs-msa-default
+#
+# Kafka·Postgres 처럼 JSON 이 아닌 인프라 로그는 버린다 (ecs.version 필드가 없음).
+
+service:
+  flush: 1
+  log_level: info
+  http_server: on        # 헬스 체크·메트릭 (/api/v1/health)
+  http_listen: 0.0.0.0
+  http_port: 2020
+  health_check: on
+  storage.path: /fluent-bit/state/buffer
+  parsers_file: /fluent-bit/etc/parsers.yaml
+
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/lib/docker/containers/*/*-json.log
+      tag: docker.*
+      parser: docker                 # {"log":"<한 줄>","stream":"stdout","time":"..."}
+      db: /fluent-bit/state/tail.db  # 어디까지 읽었는지 기록 → 재시작해도 중복 전송 안 함
+      read_from_head: true           # 처음 기동할 때 이미 쌓인 로그도 읽음
+      refresh_interval: 5
+      mem_buf_limit: 20MB
+      storage.type: filesystem
+      skip_long_lines: on
+
+  filters:
+    # log 문자열이 우리 서비스의 ECS JSON 이면 그 JSON 으로 레코드를 통째로 바꾼다
+    - name: parser
+      match: docker.*
+      key_name: log
+      parser: ecs_json
+      reserve_data: off
+
+    # ECS 로그만 남김 (파싱되지 않은 인프라 로그 제거)
+    - name: grep
+      match: docker.*
+      regex: $ecs['version'] .+
+
+  outputs:
+    - name: es
+      match: docker.*
+      host: elasticsearch
+      port: 9200
+      index: logs-msa-default   # logs-*-* → Elasticsearch 내장 로그 템플릿(데이터 스트림, ECS 매핑)
+      write_operation: create   # 데이터 스트림은 create 만 허용
+      suppress_type_name: on
+      retry_limit: false        # Elasticsearch 가 늦게 떠도 버리지 않고 재시도 (파일 버퍼)
+      trace_error: on

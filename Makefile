@@ -1,4 +1,4 @@
-.PHONY: up down restart logs ps clean db connectors
+.PHONY: up down restart logs ps clean db connectors up-logging down-logging
 
 GATEWAY_PORT ?= 8080
 MEMBER_PORT ?= 8081
@@ -9,7 +9,9 @@ SHIPPING_PORT ?= 8085
 CONSUL_PORT ?= 8500
 CONFIG_PORT ?= 8888
 CONNECT_PORT ?= 8086
-export GATEWAY_PORT MEMBER_PORT PRODUCT_PORT ORDER_PORT PAYMENT_PORT SHIPPING_PORT CONSUL_PORT CONFIG_PORT CONNECT_PORT
+ELASTICSEARCH_PORT ?= 9200
+KIBANA_PORT ?= 5601
+export GATEWAY_PORT MEMBER_PORT PRODUCT_PORT ORDER_PORT PAYMENT_PORT SHIPPING_PORT CONSUL_PORT CONFIG_PORT CONNECT_PORT ELASTICSEARCH_PORT KIBANA_PORT
 
 # 헬스 체크 대기: $(call wait_up,이름,URL)
 define wait_up
@@ -58,9 +60,25 @@ connectors:
 		echo "$$c: $$(curl -s http://localhost:$(CONNECT_PORT)/connectors/$$c/status)"; \
 	done
 
+## 중앙 로그(EFK) 기동 (wikidocs 17.03): Elasticsearch + Fluent Bit + Kibana. make up 과 따로 켜고 끈다 (메모리 약 1.5GB)
+up-logging:
+	docker compose --profile logging up -d elasticsearch fluent-bit kibana
+	@printf "Kibana 기동 대기"; \
+	for i in $$(seq 1 90); do \
+		if curl -fs http://localhost:$(KIBANA_PORT)/api/status | grep -q '"level":"available"'; then echo " → available"; break; fi; \
+		printf "."; sleep 2; \
+	done
+	@KIBANA_URL=http://localhost:$(KIBANA_PORT) ./logging/setup-kibana.sh
+	@echo "Elasticsearch: http://localhost:$(ELASTICSEARCH_PORT)/logs-msa-default/_count"
+
+## 중앙 로그(EFK)만 중지 (수집한 로그는 유지, 지우려면 make clean)
+down-logging:
+	docker compose --profile logging stop elasticsearch fluent-bit kibana
+	docker compose --profile logging rm -f elasticsearch fluent-bit kibana
+
 ## 컨테이너 중지 (DB 데이터 유지)
 down:
-	docker compose down
+	docker compose --profile logging down
 
 restart: down up
 
@@ -73,7 +91,7 @@ ps:
 
 ## 컨테이너 + DB 볼륨 삭제 (데이터 초기화)
 clean:
-	docker compose down -v
+	docker compose --profile logging down -v
 
 ## psql 접속 (예: make db s=order, 기본은 member)
 db:
