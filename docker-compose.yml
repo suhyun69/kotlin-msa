@@ -14,6 +14,18 @@ services:
       timeout: 3s
       retries: 20
 
+  # 분산 캐시 (wikidocs 13.02): product 의 상품 상세 캐시. 캐시라 디스크에 저장하지 않는다 (재시작하면 비어 있고 DB 에서 다시 채움)
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    ports:
+      - "${REDIS_PORT:-6379}:6379" # 호스트에서 redis-cli 확인·로컬 실행용
+
   # 메시지 브로커 (Spring Cloud Bus 의 설정 변경 이벤트 전파용). KRaft 모드 단일 노드 (ZooKeeper 불필요)
   kafka:
     image: apache/kafka:4.3.1
@@ -158,10 +170,13 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      redis:
+        condition: service_healthy # 캐시 (없어도 DB 로 동작하지만 처음부터 캐시가 붙도록)
     environment:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       CONFIG_SERVER_URI: http://config-service:8888
       KAFKA_BROKERS: kafka:9092
+      REDIS_HOST: redis
       DB_URL: jdbc:postgresql://product-db:5432/product
       DB_USERNAME: product
       DB_PASSWORD: product

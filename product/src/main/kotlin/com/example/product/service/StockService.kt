@@ -7,6 +7,8 @@ import com.example.product.saga.PaymentCompletedEvent
 import com.example.product.saga.StockDecreaseFailedEvent
 import com.example.product.saga.StockDecreasedEvent
 import org.slf4j.LoggerFactory
+import com.example.product.config.CacheConfig.Companion.PRODUCTS
+import org.springframework.cache.CacheManager
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -17,6 +19,7 @@ class StockService(
     private val productRepository: ProductRepository,
     private val stockDeductionRepository: StockDeductionRepository,
     private val eventPublisher: ApplicationEventPublisher, // SAGA 이벤트 → 같은 트랜잭션으로 outbox 기록 (11.04)
+    private val cacheManager: CacheManager, // 상품 여러 개의 재고가 바뀌므로 @CacheEvict(키 하나) 대신 직접 지운다 (13.02)
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -50,6 +53,8 @@ class StockService(
             return
         }
         quantities.forEach { (productId, quantity) -> products.getValue(productId).decreaseStock(quantity) }
+        // 캐시의 재고도 지운다. transactionAware 캐시라 실제 삭제는 커밋 뒤 (Redis 오류는 ErrorLoggingCacheWriter 가 로그만)
+        cacheManager.getCache(PRODUCTS)?.let { cache -> quantities.keys.forEach(cache::evict) }
         stockDeductionRepository.save(StockDeduction.decreased(event.orderId))
         eventPublisher.publishEvent(StockDecreasedEvent(event.orderId, event.memberId))
         log.info("Stock decreased for orderId: {}", event.orderId)

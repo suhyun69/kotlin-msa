@@ -1,0 +1,128 @@
+package com.example.product.service
+
+import com.example.product.TestcontainersConfiguration
+import com.example.product.api.ChangeStockRequest
+import com.example.product.api.ProductRequest
+import com.example.product.domain.Product
+import com.example.product.domain.ProductRepository
+import com.example.product.saga.OrderLineItem
+import com.example.product.saga.PaymentCompletedEvent
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.core.spec.style.DescribeSpec
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import jakarta.persistence.EntityNotFoundException
+import org.springframework.aop.support.AopUtils
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.context.annotation.Import
+import org.springframework.data.redis.core.StringRedisTemplate
+import org.springframework.transaction.support.TransactionTemplate
+
+/**
+ * 상품 캐시 통합 테스트 (13.02): @Cacheable 이 실제 Redis(Testcontainers)에 저장·조회하고,
+ * 상품이 바뀌면 커밋 뒤 캐시에서 지워지는지 확인한다.
+ */
+@Import(TestcontainersConfiguration::class)
+@SpringBootTest
+class ProductCacheTest(
+    private val productService: ProductService,
+    private val stockService: StockService,
+    private val productRepository: ProductRepository,
+    private val redis: StringRedisTemplate,
+    private val transactionTemplate: TransactionTemplate,
+) : DescribeSpec({
+
+    fun product(stock: Int = 10): Long = productRepository.save(Product("키보드", "", 50_000, stock)).id!!
+
+    fun cached(id: Long): String? = redis.opsForValue().get("products::$id")
+
+    /** 서비스(캐시)를 거치지 않고 DB 만 바꾼다 */
+    fun changeStockInDbOnly(id: Long, stock: Int) = transactionTemplate.executeWithoutResult {
+        productRepository.findById(id).get().changeStock(stock)
+    }
+
+    describe("@Cacheable 상품 조회") {
+        it("kotlin-spring(all-open) 플러그인 덕분에 ProductService 는 open → CGLIB 프록시로 감싸져 캐시가 동작한다") {
+            AopUtils.isCglibProxy(productService) shouldBe true
+            java.lang.reflect.Modifier.isFinal(ProductService::class.java.modifiers) shouldBe false
+            java.lang.reflect.Modifier.isFinal(ProductService::class.java.getMethod("getProduct", Long::class.java).modifiers) shouldBe false
+        }
+
+        it("처음 조회하면 Redis 'products::{id}' 에 JSON 으로 저장된다") {
+            val id = product()
+            cached(id).shouldBeNull()
+
+            productService.getProduct(id).stockQuantity shouldBe 10
+
+            val json = cached(id).shouldNotBeNull()
+            json shouldContain "\"name\":\"키보드\""
+            json shouldContain "\"stockQuantity\":10"
+        }
+
+        it("두 번째부터는 메서드(DB 조회)를 실행하지 않고 캐시 값을 돌려준다") {
+            val id = product()
+            productService.getProduct(id)
+
+            changeStockInDbOnly(id, 3) // 캐시를 모르는 변경
+            productService.getProduct(id).stockQuantity shouldBe 10 // 캐시 히트 (DB 를 읽었다면 3)
+        }
+
+        it("없는 상품(예외)은 캐시하지 않는다") {
+            shouldThrow<EntityNotFoundException> { productService.getProduct(999_999) }
+            cached(999_999).shouldBeNull()
+        }
+    }
+
+    describe("변경 시 캐시 무효화") {
+        it("관리자 정보 수정·재고 변경 후에는 캐시를 지워 새 값을 읽는다") {
+            val id = product()
+            productService.getProduct(id)
+
+            productService.changeStock(id, ChangeStockRequest(7))
+            cached(id).shouldBeNull()
+            productService.getProduct(id).stockQuantity shouldBe 7
+
+            productService.updateProduct(id, ProductRequest("무선 키보드", "", 60_000))
+            productService.getProduct(id).price shouldBe 60_000
+        }
+
+        it("트랜잭션 안에서는 지우지 않고 커밋 뒤에 지운다 (transactionAware)") {
+            val id = product()
+            productService.getProduct(id)
+
+            transactionTemplate.executeWithoutResult {
+                productService.changeStock(id, ChangeStockRequest(1))
+                cached(id).shouldNotBeNull() // 아직 커밋 전: 롤백될 수도 있으므로 캐시는 그대로
+            }
+            cached(id).shouldBeNull()
+        }
+
+        it("롤백되면 캐시를 지우지 않는다") {
+            val id = product()
+            productService.getProduct(id)
+
+            transactionTemplate.executeWithoutResult { status ->
+                productService.changeStock(id, ChangeStockRequest(1))
+                status.setRollbackOnly()
+            }
+            cached(id).shouldNotBeNull()
+            productService.getProduct(id).stockQuantity shouldBe 10
+        }
+
+        it("SAGA 재고 차감도 차감한 상품들의 캐시를 지운다") {
+            val a = product(stock = 10)
+            val b = product(stock = 10)
+            productService.getProduct(a)
+            productService.getProduct(b)
+
+            stockService.decreaseStockForOrder(PaymentCompletedEvent(9001, 7, listOf(OrderLineItem(a, 2), OrderLineItem(b, 3))))
+
+            cached(a).shouldBeNull()
+            cached(b).shouldBeNull()
+            productService.getProduct(a).stockQuantity shouldBe 8
+            productService.getProduct(b).stockQuantity shouldBe 7
+        }
+    }
+})

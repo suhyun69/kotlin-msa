@@ -11,3 +11,25 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5434/product}
     username: ${DB_USERNAME:product}
     password: ${DB_PASSWORD:product}
+  # --- 캐시 (wikidocs 13.02): Spring Cache 추상화의 구현체로 Redis ---
+  cache:
+    type: redis # 구현체를 바꿀 때(예: caffeine)는 여기만. 서비스 코드는 @Cacheable 만 안다
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      # Redis 가 응답하지 않을 때 오래 기다리지 않는다 (캐시 오류는 CacheConfig 의 핸들러가 로그만 남기고 DB 로 진행)
+      timeout: 500ms
+      connect-timeout: 500ms
+
+# 상품 캐시 만료 (CacheConfig). 변경 시 바로 지우지만(@CacheEvict), 놓친 경우의 안전망
+cache:
+  ttl:
+    products: 10m
+
+# Redis 는 캐시일 뿐이라 /actuator/health 에 넣지 않는다:
+# 넣으면 Redis 장애 때 product 가 DOWN → Consul 이 product 를 빼 버려 DB 로 응답할 수 있는데도 전체가 멈춘다
+management:
+  health:
+    redis:
+      enabled: false

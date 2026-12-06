@@ -13,7 +13,7 @@ import org.testcontainers.utility.DockerImageName
 import java.time.Duration
 
 /**
- * 테스트 시 PostgreSQL·Kafka·Debezium Connect 컨테이너를 한 네트워크에 띄우고 애플리케이션에 연결한다. (Docker 필요)
+ * 테스트 시 PostgreSQL·Kafka·Debezium Connect 컨테이너(+ 캐시용 Redis)를 한 네트워크에 띄우고 애플리케이션에 연결한다. (Docker 필요)
  * 이벤트는 운영과 똑같이 outbox → Debezium → Kafka 로 나간다 (11.04).
  */
 @TestConfiguration(proxyBeanMethods = false)
@@ -30,6 +30,12 @@ class TestcontainersConfiguration {
             .withNetworkAliases(DebeziumOutboxConnector.DB_ALIAS)
             // Debezium 이 WAL 에서 변경을 읽으려면 logical 이어야 한다 (docker-compose 와 같음)
             .withCommand("postgres", "-c", "fsync=off", "-c", "wal_level=logical")
+
+    /** 상품 캐시용 Redis (13.02). name = "redis" 로 Redis 접속 정보(host·port)를 자동 연결 */
+    @Bean
+    @ServiceConnection(name = "redis")
+    fun redisContainer(): GenericContainer<*> =
+        GenericContainer(DockerImageName.parse("redis:8-alpine")).withExposedPorts(6379) // docker-compose 와 같은 이미지
 
     @Bean
     fun kafkaContainer(): KafkaContainer =

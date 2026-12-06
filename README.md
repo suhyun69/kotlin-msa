@@ -10,7 +10,7 @@
 |---|---|---|---|
 | gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 05절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시, 프로파일) |
 | member | [`member/`](member) | 회원 API | 12장 04절 (WebFlux + 코루틴 `suspend` 컨트롤러·서비스, R2DBC `CoroutineCrudRepository`, 역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
-| product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 11장 04절 (이벤트 발행: 트랜잭셔널 아웃박스 + Debezium, SAGA: 결제 완료 이벤트로 재고 차감, 성공/실패 이벤트 발행) |
+| product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 13장 02절 (상품 상세 Redis 캐시 `@Cacheable`·변경 시 커밋 후 무효화, 이벤트 발행: 트랜잭셔널 아웃박스 + Debezium, SAGA: 결제 완료 이벤트로 재고 차감, 성공/실패 이벤트 발행) |
 | order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 12장 05절 (SAGA: 주문 생성 이벤트로 시작 → 재고 차감 성공 시 확정·결제 거절/재고 실패 시 취소, CQRS 명령·조회 모델 분리 + 이벤트 프로젝터로 동기화, WebClient + 코루틴으로 product 조회(상품별 동시) + 재시도·서킷 브레이커·폴백, 이벤트 발행: 트랜잭셔널 아웃박스 + Debezium) |
 | payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 11장 04절 (이벤트 발행: 트랜잭셔널 아웃박스 + Debezium, SAGA: 주문 생성 이벤트로 자동 결제 → 결제 완료/실패 이벤트, 보상: 재고 차감 실패 시 결제 취소) |
 | shipping | [`shipping/`](shipping) | 배송 API (발송·배송 완료·추적) + 결제 완료 이벤트로 배송 자동 생성 | 08장 04절 (`@KafkaListener` 구독, 멱등성, 재시도·DLT) |
@@ -18,6 +18,7 @@
 | consul | `docker-compose.yml` | 서비스 디스커버리 (HashiCorp Consul) | 05장 02절 |
 | kafka | `docker-compose.yml` | 메시지 브로커 (Spring Cloud Bus 전파 + 주문 이벤트·SAGA, KRaft 단일 노드) | 05장 04절, 08장 04절, 10장 05절 |
 | connect | `docker-compose.yml`, [`debezium/`](debezium) | Debezium (Kafka Connect): order·payment·product DB의 `outbox` 테이블 → Kafka 발행 | 11장 04절 |
+| redis | `docker-compose.yml` | 분산 캐시: product의 상품 상세 (`products::{id}`) | 13장 02절 |
 
 ```
                     config-service :8888 ── ⓪ 기동 시 설정 제공 ──┬───────────────────┐
@@ -26,7 +27,7 @@
                          │ ② lb://member-service 조회     ① 기동 시 등록 + 헬스 체크  │
                          ▼                                         │                 │
 클라이언트 ──▶ gateway :8080 ──┬─(/api/v1/members/**)───▶ member   :8081 ──▶ member-db   :5433
-                               ├─(/api/v1/products/**)──▶ product  :8082 ──▶ product-db  :5434
+                               ├─(/api/v1/products/**)──▶ product  :8082 ──▶ product-db  :5434  (상품 상세 캐시 ──▶ redis :6379)
                                ├─(/api/v1/orders/**)────▶ order    :8083 ──▶ order-db    :5435
                                │                            └─ WebClient + 코루틴, 재시도·서킷 브레이커·폴백 (http://product-service 로드밸런싱, 게이트웨이 거치지 않음) ─▶ product
                                ├─(/api/v1/payments/**)──▶ payment  :8084 ──▶ payment-db  :5436
@@ -106,6 +107,7 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 - Spring for Apache Kafka (`@KafkaListener`: 서비스 간 이벤트. 07장의 Spring Cloud Stream에서 08.04에 교체, Bus는 계속 Stream 바인더 사용)
 - Debezium 3.7 (Kafka Connect, PostgreSQL `pgoutput` + Outbox Event Router): 트랜잭셔널 아웃박스 발행 (11.04)
 - PostgreSQL 17, Flyway
+- Redis 8 + Spring Cache 추상화 (`@Cacheable`·`@CacheEvict`, Spring Data Redis·Lettuce): product 상품 상세 캐시 (13.02)
 - Gradle 9.9 (Kotlin DSL)
 - Docker Compose
 - API 문서: springdoc-openapi 3 (Swagger UI)
@@ -178,6 +180,8 @@ kotlin-msa/
 | [12.03](https://wikidocs.net/298681) | Spring Boot + 코루틴: member를 WebFlux + `suspend` 함수로 전환(JPA는 `Dispatchers.IO`), order에 `CoroutineScope.launch` 감사 로그 | member, order |
 | [12.04](https://wikidocs.net/298680) | R2DBC: member를 JPA에서 Spring Data R2DBC(`CoroutineCrudRepository`)로 바꿔 DB까지 논블로킹 | member |
 | [12.05](https://wikidocs.net/298682) | Feign 대신 `@LoadBalanced` WebClient + `awaitBody`(코루틴)로 order → product 호출 | order |
+| 13.01 | 캐시의 종류: 로컬 캐시(Caffeine) vs 분산 캐시(Redis) | 개념 절 (분산 캐시 Redis를 13.02에서 사용) |
+| [13.02](https://wikidocs.net/298684) | Spring Cache 추상화: product 상품 상세에 `@Cacheable` + Redis, 코틀린 final과 AOP 프록시(kotlin-spring 플러그인) | product, docker-compose(redis) |
 
 ## 빠른 시작
 
@@ -220,6 +224,7 @@ make up
 | config-service | `8888` | `CONFIG_PORT` |
 | kafka (호스트용 리스너) | `9094` | `KAFKA_PORT` |
 | connect (Kafka Connect REST) | `8086` | `CONNECT_PORT` |
+| redis | `6379` | `REDIS_PORT` |
 
 ```bash
 GATEWAY_PORT=9000 make up
@@ -376,6 +381,12 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 12.05 트랜잭션 | (언급 없음) | 클래스 `@Transactional` 제거 → 다른 명령은 메서드마다, `createOrder`는 HTTP 호출을 트랜잭션 밖에서 하고 저장만 `TransactionTemplate`으로 `Dispatchers.IO`에서 | JPA 트랜잭션은 스레드에 묶여 suspend 함수에 `@Transactional`을 쓸 수 없음. 덤으로 HTTP 응답을 기다리는 동안 DB 커넥션을 잡지 않음 |
 | 12.05 타임아웃·재시도 대상 | - | Netty `HttpClient`에 연결 1초·응답 2초(`clients.*`), 재시도는 `WebClientRequestException`(연결 실패·응답 타임아웃)과 502/503/504 | Feign `Client` 래퍼(`RetryCapability`)·`CircuitBreakerNameResolver`가 필요 없어져 삭제 |
 | 12.05 테스트 | - | 주문 생성 POST는 MockMvc `asyncDispatch()`로 결과를 기다림 (`awaitAsync()`) | suspend 핸들러는 첫 응답이 '비동기 시작'일 뿐 |
+| 13.02 캐시 무효화 | `@Cacheable`만 (`@CacheEvict`는 소개만) | 정보 수정·재고·상태 변경에 `@CacheEvict`, SAGA 재고 차감은 `CacheManager`로 차감한 상품들을 지움. TTL 10분 | order가 주문마다 이 API로 판매 상태·재고를 확인하므로, 옛 값이 남으면 품절·판매 중지 상품이 주문됨 |
+| 13.02 무효화 시점 | (언급 없음) | `transactionAware()`: 넣기·지우기를 DB 커밋 뒤로 | 커밋 전에 지우면 그 사이 다른 요청이 옛 값을 다시 캐시하고, 롤백돼도 이미 지워짐 |
+| 13.02 직렬화 | (언급 없음, 기본 JDK 직렬화) | `products` 캐시는 `ProductResponse` 타입 JSON (`JacksonJsonRedisSerializer`, Boot의 `JsonMapper`) | JDK 직렬화는 `Serializable`이 필요하고(data class는 아님) 사람이 읽을 수 없음. `@class` 타입 정보를 넣는 범용 직렬화보다 역직렬화 대상이 제한돼 안전 |
+| 13.02 Redis 장애 | (언급 없음) | 읽기 실패는 `CacheErrorHandler`가 로그만 남기고 DB 조회, 쓰기(저장·삭제)는 `immediateWrites` + `ErrorLoggingCacheWriter`가 로그만. Redis 타임아웃 500ms, `/actuator/health`에서 Redis 제외 | 캐시는 부가 기능. 기본 동작은 조회까지 실패시키고, health에 넣으면 Redis 장애로 product가 Consul에서 빠짐. Spring Data Redis 4는 기본으로 쓰기를 비동기로 보내 실패를 조용히 버림 |
+| 13.02 Redis 설정 위치 | `application.yml`에 `localhost:6379` | `config-repo/product-service.yml`(`REDIS_HOST`), docker-compose에 `redis:8-alpine`(저장 안 함, 128MB LRU) | 다른 설정과 같은 중앙 설정. 캐시라 디스크 저장 불필요 |
+| 13.02 kotlin-spring 버전 | `1.9.24` | `2.4.21` (처음부터 사용) | 프로젝트 Kotlin 버전과 같게. 프록시 여부를 테스트로 확인 (`AopUtils.isCglibProxy`) |
 | 12.03 member 테스트 | - | MockMvc → `WebTestClient`, 서비스 단위 테스트는 그대로 (Kotest 테스트 블록이 코루틴이라 suspend 함수를 바로 호출) | MockMvc는 서블릿 전용 |
 | 12.04 역할 저장 | (언급 없음. 책의 `Member`에는 역할이 없음) | `member_roles` 테이블 → `members.roles VARCHAR(20)[]` 배열 컬럼 (V4가 기존 역할을 옮기고 테이블 삭제) | R2DBC는 `@ElementCollection` 같은 컬렉션 테이블·연관관계를 매핑하지 않음. 회원 한 행에 역할을 같이 두면 조회 한 번으로 끝남 |
 | 12.04 Flyway | (언급 없음) | 앱은 `spring.r2dbc.url`(R2DBC), Flyway만 `spring.flyway.url`(JDBC)로 기동 시 마이그레이션 | Flyway는 JDBC 전용. R2DBC `ConnectionFactory`가 있으면 Boot가 `DataSource`를 만들지 않으므로 Flyway에 JDBC URL을 따로 줌 |
@@ -828,6 +839,32 @@ docker compose start connect
   - 처리 결과를 `stock_deductions`에 같은 트랜잭션으로 기록해, 같은 이벤트가 다시 오면 건너뜁니다. (주문 ID가 기본 키라 동시에 와도 하나만 커밋)
   - 재고 부족은 실패 이벤트로 끝내고(재시도 안 함), DB 장애 같은 예외만 재시도 후 `ecommerce.payments.completed.dlt`
 
+#### 상품 상세 캐시 (Spring Cache + Redis, 13.02)
+
+`GET /api/v1/products/{id}`는 order가 주문마다 부르는 가장 많이 읽히는 API입니다. 결과를 Redis에 캐시합니다.
+
+```kotlin
+@Cacheable(PRODUCTS, key = "#productId")          // 캐시에 있으면 메서드를 실행하지 않고 반환 (Redis 키 products::{id})
+fun getProduct(productId: Long): ProductResponse
+
+@Transactional
+@CacheEvict(PRODUCTS, key = "#productId")         // 바뀐 상품은 캐시에서 지움 → 다음 조회가 DB 에서 다시 채움
+fun changeStock(productId: Long, request: ChangeStockRequest): ProductResponse
+```
+
+- 서비스 코드는 Spring Cache 어노테이션만 알고 Redis를 모릅니다. 구현체(`spring.cache.type: redis`)·직렬화·TTL은 `config/CacheConfig`와 설정에 있습니다.
+- 무효화: 정보 수정·재고 변경·상태 변경은 `@CacheEvict`, SAGA 재고 차감은 여러 상품이라 `CacheManager`로 직접 지웁니다. 삭제는 **DB 커밋 뒤**에 합니다. (`transactionAware`, 롤백되면 지우지 않음) 놓쳐도 TTL 10분(`cache.ttl.products`) 뒤에는 DB 값이 됩니다.
+- 값은 사람이 읽을 수 있는 JSON입니다. 없는 상품(404)은 캐시하지 않습니다.
+- **코틀린 함정:** `@Cacheable`은 스프링이 만든 프록시가 메서드 호출을 가로채 동작합니다. 코틀린 클래스·메서드는 기본이 `final`이라 프록시가 오버라이드할 수 없어 어노테이션이 조용히 무시됩니다. 이 프로젝트는 처음부터 `kotlin("plugin.spring")`(all-open)을 써서 `@Service` 등이 붙은 클래스를 `open`으로 컴파일합니다. (`ProductCacheTest`가 CGLIB 프록시인지 확인) 같은 클래스 안에서 부르는 호출(`this.getProduct`)은 프록시를 거치지 않아 캐시되지 않습니다.
+- Redis는 부가 기능입니다. Redis가 죽어도 상품 API는 DB로 응답합니다. (실측: 조회 약 1초 = 읽기·쓰기 타임아웃 500ms씩, 오류는 로그) `/actuator/health`에도 넣지 않습니다.
+
+```bash
+curl -s localhost:8080/api/v1/products/1 > /dev/null          # 첫 조회: 로그 "Cache miss → loading product 1 from DB"
+docker compose exec redis redis-cli GET products::1           # {"id":1,"name":...,"stockQuantity":...}
+docker compose exec redis redis-cli TTL products::1           # 600 이하 (10분)
+curl -s localhost:8080/api/v1/products/1 > /dev/null          # 두 번째: DB 조회 로그 없음
+```
+
 ### order (주문)
 
 | Method | Path | 설명 | 인증 |
@@ -1218,7 +1255,7 @@ cd order && ./gradlew bootRun     # DB 기본 주소: localhost:5435/order (conf
 
 | 서비스 | DB (호스트 포트) | 마이그레이션 | 테스트 |
 |---|---|---|---|
-| product | `product` (5434) | V1 `products` / V2 `stock_deductions` (재고 차감 멱등성) / V3 `outbox` | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404), `StockSagaTest`(Testcontainers Kafka: 결제 완료 이벤트 → 여러 상품 재고 차감·성공 이벤트, 하나라도 부족하면 아무것도 차감 안 하고 실패 이벤트(사유), 판매 중지·없는 상품도 실패 이벤트, 중복 이벤트는 한 번만 차감) |
+| product | `product` (5434) | V1 `products` / V2 `stock_deductions` (재고 차감 멱등성) / V3 `outbox` | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404), `StockSagaTest`(Testcontainers Kafka: 결제 완료 이벤트 → 여러 상품 재고 차감·성공 이벤트, 하나라도 부족하면 아무것도 차감 안 하고 실패 이벤트(사유), 판매 중지·없는 상품도 실패 이벤트, 중복 이벤트는 한 번만 차감), `ProductCacheTest`(Testcontainers Redis: 프록시 여부, 첫 조회 시 `products::{id}`에 JSON 저장, 두 번째는 DB를 읽지 않음, 없는 상품은 캐시 안 함, 수정·재고 변경 후 무효화, 트랜잭션 안에서는 지우지 않고 커밋 뒤에, 롤백되면 그대로, SAGA 재고 차감도 무효화), `ErrorLoggingCacheWriterTest`(단위: Redis 쓰기 실패는 예외 대신 로그) |
 | order | `order` (5435) | V1 `orders`, `order_items` / V2 `order_summaries` (읽기 모델, 기존 주문 이관) / V3 읽기 모델 재동기화 / V4 `cancel_reason` / V5 `outbox` | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문 목록은 읽기 모델에서 최신순·요약 필드만, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `OrderCompensationTest`(재고 차감 실패 이벤트 → 주문 취소·사유·목록 반영, PAID 주문도 취소, 중복 이벤트는 첫 사유 유지), `OutboxTest`(주문과 이벤트가 한 트랜잭션으로 outbox에 저장, Debezium이 그 토픽으로 발행(키·값·헤더), 한 트랜잭션의 이벤트는 저장 순서대로, 롤백된 변경은 outbox에도 없음, 트랜잭션 밖 저장은 예외, 7일 지난 행만 정리), `OrderSagaTest`(재고 차감 성공 → PAID·배송용 결제 완료 이벤트·목록 반영, 중복 이벤트는 한 번만 확정, 취소된 주문은 DLT, 결제 거절 → 사유와 함께 취소), `OrderProjectorTest`(주문 생성 → 잠시 뒤 목록에 요약, 결제 → 취소가 차례로 반영, 상태 변경이 생성보다 먼저 와도 재시도로 반영, 중복 생성은 하나만, 끝내 없는 주문은 DLT), `OrderAuditTest`(단위: 감사 로그를 기다리지 않고 바로 반환·백그라운드에서 기록, 한 작업이 실패해도 스코프 유지, 종료 시 실행 중 작업을 기다림·제한 시간 넘으면 취소), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음, 상품 2개를 동시에 조회, 응답 타임아웃 재시도 후 타임 리미터 4초에서 폴백). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 WebClient HTTP 호출(`@LoadBalanced`)로 검증. 주문 생성 POST는 suspend 핸들러라 `awaitAsync()`(MockMvc `asyncDispatch`)로 결과를 기다림 |
 | payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) / V2 `outbox` | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제), `PaymentCompensationTest`(Testcontainers Kafka: 재고 차감 실패 이벤트 → 승인 결제 취소, 중복 이벤트는 한 번만, 결제 없는 주문은 DLT), `PaymentSagaTest`(주문 생성 이벤트 → 승인·결제 완료 이벤트(상품·수량 포함), 한도 초과 → `FAILED`·결제 실패 이벤트, 중복 이벤트는 한 번만 결제) |
 | shipping | `shipping` (5437) | V1 `shipments` (주문 ID 유니크) | `ShipmentTest`(상태 전이), `ShipmentControllerTest`(생성·중복 409·발송·완료·고객 추적), `ShippingEventConsumerTest`(Testcontainers Kafka에 일반 `KafkaProducer`로 키 + JSON 발행 → 배송 `READY` 생성, 중복 이벤트는 하나만, 처리 실패는 3번 시도 후 DLT(실패 원인 헤더)·다음 메시지 정상 처리, 깨진 JSON은 원본 그대로 DLT) |

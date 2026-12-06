@@ -33,6 +33,9 @@ dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-webmvc")
 	// JPA
 	implementation("org.springframework.boot:spring-boot-starter-data-jpa")
+	// 캐시 (13.02): Spring Cache 추상화(@Cacheable) + 구현체 Redis (Lettuce 클라이언트)
+	implementation("org.springframework.boot:spring-boot-starter-cache")
+	implementation("org.springframework.boot:spring-boot-starter-data-redis")
 	// Consul 헬스 체크 대상(/actuator/health)
 	implementation("org.springframework.boot:spring-boot-starter-actuator")
 	// 서비스 디스커버리: 기동 시 Consul 에 자신을 등록
