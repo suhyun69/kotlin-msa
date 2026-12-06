@@ -1,5 +1,6 @@
 package com.example.order.api
 
+import com.example.order.awaitAsync
 import com.example.order.FakeProductService
 import com.example.order.TestcontainersConfiguration
 import com.example.order.domain.OrderRepository
@@ -54,7 +55,7 @@ class OrderControllerTest(
             header("X-Member-Id", memberId)
             contentType = MediaType.APPLICATION_JSON
             content = jsonMapper.writeValueAsString(request)
-        }.andExpect { status { isCreated() } }.andReturn().response.contentAsString
+        }.awaitAsync().andExpect { status { isCreated() } }.andReturn().response.contentAsString
         return jsonMapper.readTree(body)["id"].asLong()
     }
 
@@ -76,7 +77,7 @@ class OrderControllerTest(
                 header("X-Member-Id", 7)
                 contentType = MediaType.APPLICATION_JSON
                 content = jsonMapper.writeValueAsString(request)
-            }.andExpect {
+            }.awaitAsync().andExpect {
                 status { isCreated() }
                 jsonPath("$.status") { doesNotExist() } // 주문 내용은 싣지 않는다
             }.andReturn().response
@@ -97,7 +98,7 @@ class OrderControllerTest(
                 header("X-Member-Id", 7)
                 contentType = MediaType.APPLICATION_JSON
                 content = jsonMapper.writeValueAsString(request.copy(items = emptyList()))
-            }.andExpect { status { isBadRequest() } }
+            }.awaitAsync().andExpect { status { isBadRequest() } }
         }
 
         it("없는 상품을 주문하면 400 (product-service 가 404)") {
@@ -106,7 +107,7 @@ class OrderControllerTest(
                 header("X-Member-Id", 7)
                 contentType = MediaType.APPLICATION_JSON
                 content = jsonMapper.writeValueAsString(request)
-            }.andExpect {
+            }.awaitAsync().andExpect {
                 status { isBadRequest() }
                 jsonPath("$.detail") { value("존재하지 않는 상품입니다: 1") }
             }
@@ -118,7 +119,7 @@ class OrderControllerTest(
                 header("X-Member-Id", 7)
                 contentType = MediaType.APPLICATION_JSON
                 content = jsonMapper.writeValueAsString(request) // 키보드 2개
-            }.andExpect {
+            }.awaitAsync().andExpect {
                 status { isConflict() }
                 jsonPath("$.detail") { value("재고가 부족합니다: 키보드 (재고 1, 주문 2)") }
             }
@@ -130,14 +131,14 @@ class OrderControllerTest(
                 header("X-Member-Id", 7)
                 contentType = MediaType.APPLICATION_JSON
                 content = jsonMapper.writeValueAsString(request)
-            }.andExpect { status { isConflict() } }
+            }.awaitAsync().andExpect { status { isConflict() } }
         }
 
         it("X-Member-Id 헤더가 없으면(게이트웨이 우회) 401") {
             mockMvc.post("/api/v1/orders") {
                 contentType = MediaType.APPLICATION_JSON
                 content = jsonMapper.writeValueAsString(request)
-            }.andExpect { status { isUnauthorized() } }
+            }.awaitAsync().andExpect { status { isUnauthorized() } }
         }
     }
 

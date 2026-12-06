@@ -47,17 +47,21 @@ dependencies {
 	// Spring Kafka: KafkaTemplate 으로 주문 이벤트 발행 (wikidocs 08.04, 07.04 의 Stream/StreamBridge 대체)
 	// Bus 는 여전히 내부적으로 Stream Kafka 바인더를 쓰지만, 비즈니스 이벤트는 Kafka 를 직접 다룬다
 	implementation("org.springframework.boot:spring-boot-starter-kafka")
-	// OpenFeign: 인터페이스 선언만으로 다른 서비스(product-service)를 호출하는 선언적 REST 클라이언트
-	implementation("org.springframework.cloud:spring-cloud-starter-openfeign")
-	// @FeignClient(name = "product-service") → Consul 에서 인스턴스를 찾아 로드밸런싱
+	// WebClient: 논블로킹 HTTP 클라이언트로 product-service 호출 (12.05 에서 OpenFeign 대신). 웹 서버는 여전히 Spring MVC(Tomcat)
+	implementation("org.springframework.boot:spring-boot-starter-webclient")
+	// @LoadBalanced WebClient → http://product-service 를 Consul 에서 찾은 인스턴스로 로드밸런싱
 	implementation("org.springframework.cloud:spring-cloud-starter-loadbalancer")
-	// 서킷 브레이커: Spring Cloud Circuit Breaker 추상화 + Resilience4j 구현체 (Feign 호출을 감싼다)
+	// 서킷 브레이커·재시도·타임 리미터: Resilience4j (설정 resilience4j.* → 레지스트리 빈, /actuator/circuitbreakers)
 	implementation("org.springframework.cloud:spring-cloud-starter-circuitbreaker-resilience4j")
+	// Resilience4j 를 suspend 함수에 거는 코루틴 확장 (executeSuspendFunction)
+	implementation("io.github.resilience4j:resilience4j-kotlin")
 	// 코틀린 data class (역)직렬화용 Jackson 모듈 (Boot 4 = Jackson 3)
 	implementation("tools.jackson.module:jackson-module-kotlin")
 	implementation("org.jetbrains.kotlin:kotlin-reflect")
 	// 코루틴: 요청과 무관한 백그라운드 작업(감사 로그)을 스레드를 막지 않고 실행 (12.03)
 	implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core")
+	// suspend 컨트롤러(Spring MVC 도 지원), WebClient 의 awaitBody 등 Reactor ↔ 코루틴 연결 (12.05)
+	implementation("org.jetbrains.kotlinx:kotlinx-coroutines-reactor")
 	implementation("org.jetbrains.kotlin:kotlin-stdlib")
 	// Flyway 스키마 마이그레이션 (PostgreSQL)
 	implementation("org.springframework.boot:spring-boot-starter-flyway")
@@ -73,7 +77,7 @@ dependencies {
 	testImplementation("org.testcontainers:testcontainers-postgresql")
 	// 통합 테스트용 Kafka 컨테이너 (이벤트 발행 검증)
 	testImplementation("org.testcontainers:testcontainers-kafka")
-	// product-service 자리에 둘 가짜 HTTP 서버 (Feign 호출 검증)
+	// product-service 자리에 둘 가짜 HTTP 서버 (WebClient 호출 검증)
 	testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.1")
 	testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")
 	// Kotest (JUnit5 플랫폼 위에서 동작) + Spring 연동

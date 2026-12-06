@@ -13,10 +13,15 @@ import com.example.order.event.OrderCreatedEvent
 import com.example.order.event.OrderPaidEvent
 import com.example.order.event.OrderStatusChangedEvent
 import jakarta.persistence.EntityNotFoundException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.data.repository.findByIdOrNull
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionTemplate
 
 /**
  * 주문 Command Handler (wikidocs 09.02, CQRS 의 쓰기 쪽)
@@ -32,21 +37,27 @@ import org.springframework.transaction.annotation.Transactional
  * (한 트랜잭션에서 두 모델에 모두 쓰는 '듀얼 라이트'는 하지 않는다)
  */
 @Service
-@Transactional // 명령은 모두 상태를 바꾸므로 클래스 전체에 쓰기 트랜잭션
 class OrderService(
     private val orderRepository: OrderRepository,
-    private val productServiceClient: ProductServiceClient, // Feign 클라이언트 주입
+    private val productServiceClient: ProductServiceClient, // WebClient + 코루틴 (12.05, 전: Feign)
+    private val transactionTemplate: TransactionTemplate, // suspend 함수는 @Transactional(스레드 기반 JPA 트랜잭션) 대신 이것으로
     private val eventPublisher: ApplicationEventPublisher, // 스프링 내부 이벤트 → 같은 트랜잭션으로 outbox 기록 (11.04)
 ) {
     /**
      * 주문 생성. 상품마다 product-service 를 호출해 판매 중인지, 재고가 충분한지 확인한다.
      * (재고 차감은 하지 않는다: 여러 서비스에 걸친 처리는 10장 SAGA 에서)
+     *
+     * 12.05: suspend 함수. ① 상품 조회는 트랜잭션 밖에서 상품마다 동시에(async) 보내고, 응답을 기다리는 동안 스레드를 놓는다.
+     * ② 저장만 짧은 JPA 트랜잭션으로 IO 스레드에서. (전: 트랜잭션·DB 커넥션을 잡은 채 Feign 호출을 하나씩 차례로)
      * @return 생성된 주문 ID
      */
-    fun createOrder(command: CreateOrderCommand): Long {
-        command.lines.forEach { line ->
-            // 마치 로컬 메서드처럼 호출 (HTTP·URL·서비스 디스커버리는 Feign 이 처리)
-            val product = productServiceClient.getProduct(line.productId)
+    suspend fun createOrder(command: CreateOrderCommand): Long {
+        // 상품 N개 → 요청 N개를 한꺼번에. 전체 시간 ≈ 가장 느린 응답 하나 (Feign 순차 호출은 응답 시간의 합)
+        // supervisorScope + 차례로 await: 여러 상품이 실패해도 주문 줄 순서상 첫 실패를 알린다 (먼저 끝난 실패가 아니라)
+        val products = supervisorScope {
+            command.lines.map { line -> async { productServiceClient.getProduct(line.productId) } }.map { it.await() }
+        }
+        command.lines.zip(products).forEach { (line, product) ->
             // 폴백 응답이면 상품 서비스 장애 → 사용자에게 부드러운 안내 (503)
             if (product.unavailable) {
                 throw ProductServiceUnavailableException("일시적인 오류로 주문할 수 없습니다. 잠시 후 다시 시도해주세요.")
@@ -57,25 +68,32 @@ class OrderService(
             }
         }
 
-        val order = Order.create(
-            memberId = command.memberId,
-            lines = command.lines,
-            receiverName = command.receiverName,
-            receiverPhone = command.receiverPhone,
-            address = command.address,
-        )
-        val saved = orderRepository.save(order)
-        eventPublisher.publishEvent(OrderCreatedEvent.from(saved))
-        return saved.id!!
+        // 블로킹 JPA 는 IO 스레드로 옮겨 한 스레드에서 트랜잭션 (outbox 기록도 같은 트랜잭션: OrderEventRecorder)
+        return withContext(Dispatchers.IO) {
+            transactionTemplate.execute {
+                val order = Order.create(
+                    memberId = command.memberId,
+                    lines = command.lines,
+                    receiverName = command.receiverName,
+                    receiverPhone = command.receiverPhone,
+                    address = command.address,
+                )
+                val saved = orderRepository.save(order)
+                eventPublisher.publishEvent(OrderCreatedEvent.from(saved))
+                saved.id!!
+            }!!
+        }
     }
 
     /** 배송지 변경 (결제 전에만 가능: Order.updateShippingInfo 의 규칙). 읽기 모델에 배송지가 없으므로 이벤트 없음 */
+    @Transactional
     fun updateShippingInfo(command: UpdateShippingInfoCommand) {
         val order = findMyOrder(command.memberId, command.orderId)
         order.updateShippingInfo(command.receiverName, command.receiverPhone, command.address)
     }
 
     /** 고객 주문 취소 (배송 시작 전까지만 가능: Order.cancel 의 규칙) */
+    @Transactional
     fun cancelOrder(command: CancelOrderCommand) {
         val order = findMyOrder(command.memberId, command.orderId)
         order.cancel()
@@ -89,6 +107,7 @@ class OrderService(
      * 멱등성: 이미 확정(PAID 이후)이면 false (같은 이벤트가 다시 옴).
      * 취소된 주문이면 IllegalStateException → 재시도 후 DLT. (SAGA 도중 고객이 취소한 경우: 결제·재고가 남으므로 수동 확인 필요)
      */
+    @Transactional
     fun confirmOrderForSaga(orderId: Long): Boolean {
         val order = orderRepository.findByIdOrNull(orderId) ?: throw notFound(orderId)
         return when (order.status) {
@@ -107,6 +126,7 @@ class OrderService(
      * 배송이 시작된 주문 등 취소할 수 없으면 IllegalStateException → 재시도 후 DLT (사람이 확인)
      * @return 이번에 취소했으면 true
      */
+    @Transactional
     fun cancelOrderForSaga(orderId: Long, reason: String): Boolean {
         val order = orderRepository.findByIdOrNull(orderId) ?: throw notFound(orderId)
         if (order.status == OrderStatus.CANCELLED) return false
@@ -116,6 +136,7 @@ class OrderService(
     }
 
     /** 관리자 상태 변경. 결제 완료가 되면 이벤트를 발행한다 */
+    @Transactional
     fun changeStatus(command: ChangeOrderStatusCommand) {
         val order = orderRepository.findByIdOrNull(command.orderId) ?: throw notFound(command.orderId)
         order.changeStatus(command.status)

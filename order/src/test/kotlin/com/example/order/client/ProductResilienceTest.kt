@@ -1,5 +1,6 @@
 package com.example.order.client
 
+import com.example.order.awaitAsync
 import com.example.order.FakeProductService
 import com.example.order.TestcontainersConfiguration
 import com.example.order.api.CreateOrderRequest
@@ -7,6 +8,7 @@ import com.example.order.api.OrderItemRequest
 import io.github.resilience4j.circuitbreaker.CircuitBreaker
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry
 import io.kotest.core.spec.style.DescribeSpec
+import io.kotest.matchers.comparables.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
@@ -15,11 +17,15 @@ import org.springframework.http.MediaType
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.post
 import tools.jackson.databind.json.JsonMapper
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.measureTime
 
 /**
  * product 호출 안정성 통합 테스트: 가짜 product-service 에 장애를 일으키고
  * 재시도(06.05) → 서킷 브레이커(06.04) → 폴백(06.05)이 어떻게 반응하는지 확인한다.
- * (설정: config-repo/order-service.yml 의 resilience4j.*)
+ * 12.05 부터 Feign 대신 WebClient + 코루틴(Resilience4j 코루틴 확장)이지만 동작은 같아야 한다.
+ * (설정: config-repo/order-service.yml 의 resilience4j.*, clients.*)
  */
 @Import(TestcontainersConfiguration::class)
 @SpringBootTest
@@ -39,18 +45,18 @@ class ProductResilienceTest(
         circuitBreaker().reset() // 테스트마다 CLOSED, 기록 초기화
     }
 
-    fun order(productId: Long = 1) = mockMvc.post("/api/v1/orders") {
+    fun order(vararg productIds: Long = longArrayOf(1)) = mockMvc.post("/api/v1/orders") {
         header("X-Member-Id", 7)
         contentType = MediaType.APPLICATION_JSON
         content = jsonMapper.writeValueAsString(
             CreateOrderRequest(
-                items = listOf(OrderItemRequest(productId = productId, productName = "키보드", unitPrice = 50_000, quantity = 1)),
+                items = productIds.map { OrderItemRequest(productId = it, productName = "키보드", unitPrice = 50_000, quantity = 1) },
                 receiverName = "홍길동",
                 receiverPhone = "010-1234-5678",
                 address = "서울시 강남구",
             ),
         )
-    }
+    }.awaitAsync()
 
     describe("재시도 (Retry)") {
         it("일시적 503 두 번 뒤 성공하면 주문이 된다 (총 3번 호출, 서킷에는 성공 1건)") {
@@ -78,13 +84,13 @@ class ProductResilienceTest(
             order().andExpect { status { isServiceUnavailable() } }
             FakeProductService.hits.get() shouldBe 1
 
-            order(productId = 999).andExpect { status { isBadRequest() } }
+            order(999).andExpect { status { isBadRequest() } }
             FakeProductService.hits.get() shouldBe 2
         }
     }
 
     describe("서킷 브레이커 + 폴백") {
-        it("Feign 클라이언트 이름(product-service)으로 서킷이 만들어지고, 정상 호출은 CLOSED 를 유지한다") {
+        it("product-service 이름의 서킷으로 호출되고, 정상 호출은 CLOSED 를 유지한다") {
             order().andExpect { status { isCreated() } }
             circuitBreaker().state shouldBe CircuitBreaker.State.CLOSED
             circuitBreaker().metrics.numberOfSuccessfulCalls shouldBe 1
@@ -120,13 +126,38 @@ class ProductResilienceTest(
 
         it("없는 상품(404)은 폴백으로 덮지 않고 400, 서킷 실패로도 세지 않는다") {
             repeat(12) {
-                order(productId = 999).andExpect {
+                order(999).andExpect {
                     status { isBadRequest() }
                     jsonPath("$.detail") { value("존재하지 않는 상품입니다: 999") }
                 }
             }
             circuitBreaker().state shouldBe CircuitBreaker.State.CLOSED
             circuitBreaker().metrics.numberOfFailedCalls shouldBe 0
+        }
+    }
+
+    describe("WebClient + 코루틴 (12.05)") {
+        it("상품 여러 개는 동시에 조회한다: 1.5초씩 걸리는 상품 2개 주문이 3초가 아니라 약 1.5초") {
+            FakeProductService.register(id = 2, name = "마우스", price = 20_000, stockQuantity = 10)
+            FakeProductService.delayMillis = 1_500
+
+            val elapsed = measureTime { order(1, 2).andExpect { status { isCreated() } } }
+            FakeProductService.hits.get() shouldBe 2
+            elapsed shouldBeLessThan 2_500.milliseconds
+        }
+
+        it("응답이 2초(clients.response-timeout) 넘게 걸리면 재시도하고, 전체 4초(타임 리미터)가 지나면 폴백") {
+            FakeProductService.delayMillis = 3_000 // 매번 응답 타임아웃
+
+            val elapsed = measureTime {
+                order().andExpect {
+                    status { isServiceUnavailable() }
+                    jsonPath("$.detail") { value(fallbackMessage) }
+                }
+            }
+            FakeProductService.hits.get() shouldBe 2 // 2초 + 0.1초 대기 + 재시도 중 4초에서 끊김 (3번째 시도 전)
+            elapsed shouldBeLessThan 5.seconds // 게이트웨이 응답 타임아웃(5초) 안에 503 으로 안내
+            circuitBreaker().metrics.numberOfFailedCalls shouldBe 1
         }
     }
 })

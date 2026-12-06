@@ -15,7 +15,7 @@ import java.time.Duration
 /**
  * 테스트 시 PostgreSQL·Kafka·Debezium Connect 컨테이너를 한 네트워크에 띄우고 애플리케이션에 연결한다. (Docker 필요)
  * 이벤트는 운영과 똑같이 outbox → Debezium → Kafka 로 나간다 (11.04).
- * 또 Feign 이 호출할 product-service 로 가짜 서버(FakeProductService)를 등록한다.
+ * 또 WebClient 가 호출할 product-service 로 가짜 서버(FakeProductService)를 등록한다.
  */
 @TestConfiguration(proxyBeanMethods = false)
 class TestcontainersConfiguration {
@@ -64,7 +64,7 @@ class TestcontainersConfiguration {
         registry.add("spring.kafka.bootstrap-servers") { kafka.bootstrapServers }
     }
 
-    /** Consul 대신 SimpleDiscoveryClient 에 인스턴스 등록 → @FeignClient(name = "product-service") 가 가짜 서버를 호출 */
+    /** Consul 대신 SimpleDiscoveryClient 에 인스턴스 등록 → @LoadBalanced WebClient 의 http://product-service 가 가짜 서버를 호출 */
     @Bean
     fun productServiceInstance() = DynamicPropertyRegistrar { registry ->
         registry.add("spring.cloud.discovery.client.simple.instances.product-service[0].uri") { FakeProductService.baseUrl }

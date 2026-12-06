@@ -1,5 +1,6 @@
 package com.example.order.saga
 
+import com.example.order.awaitAsync
 import com.example.order.FakeProductService
 import com.example.order.TestcontainersConfiguration
 import com.example.order.api.CreateOrderRequest
@@ -70,7 +71,7 @@ class OrderSagaTest(
                     address = "서울시 강남구",
                 ),
             )
-        }.andExpect { status { isCreated() } }.andReturn().response.contentAsString
+        }.awaitAsync().andExpect { status { isCreated() } }.andReturn().response.contentAsString
         return jsonMapper.readTree(body)["id"].asLong()
     }
 

@@ -35,7 +35,7 @@ class OrderCommandController(
     @ApiResponse(responseCode = "201", description = "주문 생성")
     @ApiResponse(responseCode = "400", description = "빈 주문, 수량 0 이하, 중복 상품, 배송지 누락 등")
     @PostMapping
-    fun createOrder(
+    suspend fun createOrder( // 12.05: suspend → 상품 조회를 기다리는 동안 Tomcat 스레드를 반납 (Spring MVC 비동기 처리)
         @Parameter(hidden = true) @RequestHeader(MEMBER_ID) memberId: Long,
         @RequestBody request: CreateOrderRequest,
     ): ResponseEntity<CreateOrderResponse> {

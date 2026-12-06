@@ -1,5 +1,6 @@
 package com.example.order.event
 
+import com.example.order.awaitAsync
 import com.example.order.FakeProductService
 import com.example.order.TestcontainersConfiguration
 import com.example.order.api.CreateOrderRequest
@@ -62,7 +63,7 @@ class OrderEventPublishTest(
                     address = "서울시 강남구",
                 ),
             )
-        }.andReturn().response.contentAsString
+        }.awaitAsync().andReturn().response.contentAsString
         return jsonMapper.readTree(body)["id"].asLong()
     }
 

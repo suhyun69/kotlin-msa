@@ -11,7 +11,7 @@
 | gateway | [`gateway/`](gateway) | API 게이트웨이 (Spring Cloud Gateway) | 05장 05절 (JWT 인증·인가, 타임아웃·재시도, Consul 디스커버리, 중앙 설정·동적 리프레시, 프로파일) |
 | member | [`member/`](member) | 회원 API | 12장 04절 (WebFlux + 코루틴 `suspend` 컨트롤러·서비스, R2DBC `CoroutineCrudRepository`, 역할, 관리자 API, Consul 등록, 중앙 설정·동적 리프레시, 프로파일) |
 | product | [`product/`](product) | 상품 API (목록·검색·재고·판매 상태) | 11장 04절 (이벤트 발행: 트랜잭셔널 아웃박스 + Debezium, SAGA: 결제 완료 이벤트로 재고 차감, 성공/실패 이벤트 발행) |
-| order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 11장 04절 (SAGA: 주문 생성 이벤트로 시작 → 재고 차감 성공 시 확정·결제 거절/재고 실패 시 취소, CQRS 명령·조회 모델 분리 + 이벤트 프로젝터로 동기화, Feign으로 product 조회 + 재시도·서킷 브레이커·폴백, 이벤트 발행: 트랜잭셔널 아웃박스 + Debezium) |
+| order | [`order/`](order) | 주문 API (주문 생성·배송지 변경·취소, 상태 전이) | 12장 05절 (SAGA: 주문 생성 이벤트로 시작 → 재고 차감 성공 시 확정·결제 거절/재고 실패 시 취소, CQRS 명령·조회 모델 분리 + 이벤트 프로젝터로 동기화, WebClient + 코루틴으로 product 조회(상품별 동시) + 재시도·서킷 브레이커·폴백, 이벤트 발행: 트랜잭셔널 아웃박스 + Debezium) |
 | payment | [`payment/`](payment) | 결제 API (모의 PG 승인·취소) | 11장 04절 (이벤트 발행: 트랜잭셔널 아웃박스 + Debezium, SAGA: 주문 생성 이벤트로 자동 결제 → 결제 완료/실패 이벤트, 보상: 재고 차감 실패 시 결제 취소) |
 | shipping | [`shipping/`](shipping) | 배송 API (발송·배송 완료·추적) + 결제 완료 이벤트로 배송 자동 생성 | 08장 04절 (`@KafkaListener` 구독, 멱등성, 재시도·DLT) |
 | config-service | [`config-service/`](config-service) | 중앙 설정 서버 (Spring Cloud Config Server, native) + 설정 변경 감지·Bus 방송, 프로파일별 설정 | 05장 05절 |
@@ -28,7 +28,7 @@
 클라이언트 ──▶ gateway :8080 ──┬─(/api/v1/members/**)───▶ member   :8081 ──▶ member-db   :5433
                                ├─(/api/v1/products/**)──▶ product  :8082 ──▶ product-db  :5434
                                ├─(/api/v1/orders/**)────▶ order    :8083 ──▶ order-db    :5435
-                               │                            └─ Feign + 재시도·서킷 브레이커·폴백 (lb://product-service, 게이트웨이 거치지 않음) ─▶ product
+                               │                            └─ WebClient + 코루틴, 재시도·서킷 브레이커·폴백 (http://product-service 로드밸런싱, 게이트웨이 거치지 않음) ─▶ product
                                ├─(/api/v1/payments/**)──▶ payment  :8084 ──▶ payment-db  :5436
                                └─(/api/v1/shipments/**)─▶ shipping :8085 ──▶ shipping-db :5437
                                  (관리자 API /api/v1/admin/{members|products|orders|payments|shipments}/** 도 같은 서비스로)
@@ -98,9 +98,9 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 ## 기술 스택
 
 - Kotlin 2.4.21, Java 25
-- Spring Boot 4.2.0 (Spring MVC, Spring WebFlux(member), Spring Data JPA, Spring Data R2DBC(member), Actuator)
-- Kotlin Coroutines (member의 `suspend` 컨트롤러·서비스, order의 백그라운드 감사 로그, 12.03)
-- Spring Cloud 2026.0.0 (Spring Cloud Gateway — WebFlux/Netty, Spring Cloud Consul Discovery, LoadBalancer, Spring Cloud Config, OpenFeign)
+- Spring Boot 4.2.0 (Spring MVC, Spring WebFlux(member), WebClient(order → product), Spring Data JPA, Spring Data R2DBC(member), Actuator)
+- Kotlin Coroutines (member의 `suspend` 컨트롤러·서비스, order의 백그라운드 감사 로그(12.03), order → product WebClient 호출(12.05))
+- Spring Cloud 2026.0.0 (Spring Cloud Gateway — WebFlux/Netty, Spring Cloud Consul Discovery, LoadBalancer, Spring Cloud Config, OpenFeign(06장, 12.05에서 WebClient로 교체))
 - HashiCorp Consul 2.1 (서비스 디스커버리)
 - Spring Cloud Bus + Apache Kafka 4.3 (설정 변경 전파)
 - Spring for Apache Kafka (`@KafkaListener`: 서비스 간 이벤트. 07장의 Spring Cloud Stream에서 08.04에 교체, Bus는 계속 Stream 바인더 사용)
@@ -177,6 +177,7 @@ kotlin-msa/
 | 12.01~12.02 | WebFlux·Reactive Streams, 코루틴이 Reactive보다 나은 이유 | 개념 절 |
 | [12.03](https://wikidocs.net/298681) | Spring Boot + 코루틴: member를 WebFlux + `suspend` 함수로 전환(JPA는 `Dispatchers.IO`), order에 `CoroutineScope.launch` 감사 로그 | member, order |
 | [12.04](https://wikidocs.net/298680) | R2DBC: member를 JPA에서 Spring Data R2DBC(`CoroutineCrudRepository`)로 바꿔 DB까지 논블로킹 | member |
+| [12.05](https://wikidocs.net/298682) | Feign 대신 `@LoadBalanced` WebClient + `awaitBody`(코루틴)로 order → product 호출 | order |
 
 ## 빠른 시작
 
@@ -292,7 +293,7 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 주문 상품 정보 | 상품 서비스 조회 | 06.01부터 Feign으로 상품을 조회해 판매 상태·재고를 확인. 상품명·단가는 아직 클라이언트 값 저장 | 단계적으로 연동 |
 | Feign 응답 DTO | `id, name, price, stockQuantity` | `status`(문자열) 추가 | 판매 중지 상품 주문을 막기 위해. product의 enum에 의존하지 않도록 문자열 |
 | 재고 부족 | `IllegalArgumentException` (400) | `check` → 409, 판매 중지도 409 | 요청 형식이 아니라 현재 상태 문제 (이 프로젝트의 예외 규칙) |
-| 없는 상품 | - | product의 404(`FeignException.NotFound`)를 400으로 변환 | 주문 요청이 잘못된 것 |
+| 없는 상품 | - | product의 404(`FeignException.NotFound`, 12.05부터 `WebClientResponseException.NotFound`)를 400으로 변환 | 주문 요청이 잘못된 것 |
 | 여러 상품 주문 | 단일 `productId` | 주문 항목마다 상품 조회 | 이 프로젝트의 주문은 여러 항목 |
 | Feign 서킷 브레이커 설정 키 | `feign.circuitbreaker.enabled` | `spring.cloud.openfeign.circuitbreaker.enabled` | 최신 Spring Cloud OpenFeign에서 변경 |
 | `resilience4j-feign` 의존성 | 추가 | 넣지 않음 | Resilience4j 자체 Feign 데코레이터용. Spring Cloud 연동은 `spring-cloud-starter-circuitbreaker-resilience4j`만으로 동작 |
@@ -368,7 +369,13 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 12.03 BCrypt | (언급 없음) | 해시·검증을 `Dispatchers.Default`(CPU 작업용)에서 | BCrypt는 일부러 느린 CPU 작업(수십~수백 ms)이라 이벤트 루프를 막음 |
 | 12.03 감사 로그 스코프 | 서비스마다 `CoroutineScope(Dispatchers.IO)` | Bean 하나(`ApplicationCoroutineScope`): `SupervisorJob` + 예외 핸들러 + 종료 시 실행 중 작업을 5초까지 기다린 뒤 취소 | 직접 만든 스코프는 한 작업의 예외로 스코프 전체가 취소되고, 앱 종료 때 작업이 조용히 끊김 |
 | 12.03 감사 로그 시점 | `createOrder` 안에서 `launch` | 주문 커밋 후(`@TransactionalEventListener(AFTER_COMMIT)`)에 `launch` | 트랜잭션 안에서 launch 하면 롤백된 주문도 감사 로그가 남음 |
-| 12.03 order 웹 스택 | `createOrder`를 suspend로 | order는 Spring MVC·JPA 그대로, 감사 로그만 코루틴 | 책도 WebFlux 전환은 member만 다룸. order는 Feign·JPA·Resilience4j가 모두 블로킹 |
+| 12.03 order 웹 스택 | `createOrder`를 suspend로 | order는 Spring MVC·JPA 그대로, 감사 로그만 코루틴 (12.05에서 상품 호출도 코루틴) | 책도 WebFlux 전환은 member만 다룸. order는 JPA·Kafka 리스너가 모두 블로킹 |
+| 12.05 적용 범위 | order 전체가 suspend + R2DBC라고 가정 | 상품 호출만 WebClient + 코루틴, `createOrder`·주문 생성 컨트롤러만 suspend. 웹은 Spring MVC(suspend 핸들러는 MVC 비동기 처리), DB는 JPA 그대로 | order의 아웃박스·SAGA·프로젝터·Kafka 리스너가 모두 JPA 트랜잭션 위에 있어 전체 전환은 범위가 너무 큼 |
+| 12.05 안정성 장치 | 언급 없음 (`catch (e: Exception) { null }`) | 06.04~06.05의 서킷 브레이커·재시도·타임 리미터·폴백을 `resilience4j-kotlin`의 `executeSuspendFunction`으로 그대로 유지. 404만 400, 나머지 장애는 "조회 불가" → 503 | 모든 예외를 `null`로 삼키면 장애와 없는 상품을 구분 못 하고 서킷도 없음 |
+| 12.05 상품 조회 방식 | 상품 하나를 조회 | 주문 줄마다 `async`로 동시에 보내고 줄 순서대로 `await` (`supervisorScope`) | 코루틴을 쓰는 이점. 전체 시간 ≈ 가장 느린 응답 하나 (Feign은 합). 실패 메시지는 늘 첫 줄 기준 |
+| 12.05 트랜잭션 | (언급 없음) | 클래스 `@Transactional` 제거 → 다른 명령은 메서드마다, `createOrder`는 HTTP 호출을 트랜잭션 밖에서 하고 저장만 `TransactionTemplate`으로 `Dispatchers.IO`에서 | JPA 트랜잭션은 스레드에 묶여 suspend 함수에 `@Transactional`을 쓸 수 없음. 덤으로 HTTP 응답을 기다리는 동안 DB 커넥션을 잡지 않음 |
+| 12.05 타임아웃·재시도 대상 | - | Netty `HttpClient`에 연결 1초·응답 2초(`clients.*`), 재시도는 `WebClientRequestException`(연결 실패·응답 타임아웃)과 502/503/504 | Feign `Client` 래퍼(`RetryCapability`)·`CircuitBreakerNameResolver`가 필요 없어져 삭제 |
+| 12.05 테스트 | - | 주문 생성 POST는 MockMvc `asyncDispatch()`로 결과를 기다림 (`awaitAsync()`) | suspend 핸들러는 첫 응답이 '비동기 시작'일 뿐 |
 | 12.03 member 테스트 | - | MockMvc → `WebTestClient`, 서비스 단위 테스트는 그대로 (Kotest 테스트 블록이 코루틴이라 suspend 함수를 바로 호출) | MockMvc는 서블릿 전용 |
 | 12.04 역할 저장 | (언급 없음. 책의 `Member`에는 역할이 없음) | `member_roles` 테이블 → `members.roles VARCHAR(20)[]` 배열 컬럼 (V4가 기존 역할을 옮기고 테이블 삭제) | R2DBC는 `@ElementCollection` 같은 컬렉션 테이블·연관관계를 매핑하지 않음. 회원 한 행에 역할을 같이 두면 조회 한 번으로 끝남 |
 | 12.04 Flyway | (언급 없음) | 앱은 `spring.r2dbc.url`(R2DBC), Flyway만 `spring.flyway.url`(JDBC)로 기동 시 마이그레이션 | Flyway는 JDBC 전용. R2DBC `ConnectionFactory`가 있으면 Boot가 `DataSource`를 만들지 않으므로 Flyway에 JDBC URL을 따로 줌 |
@@ -745,7 +752,7 @@ Swagger UI에서는 로그인 API로 받은 `accessToken`을 우측 상단 **Aut
 ## 이커머스 서비스 (product · order · payment · shipping)
 
 member와 같은 구조(독립 Gradle 프로젝트, `api`/`service`/`domain` 패키지, PostgreSQL + Flyway, Kotest + Testcontainers)로 만든 네 서비스입니다.
-다른 서비스의 데이터는 ID로만 참조합니다. (상품 ID, 주문 ID, 회원 ID) 서비스 간 호출은 order → product(Feign + 재시도·서킷 브레이커·폴백, 06장) 하나이고, 이벤트는 order가 `ecommerce.orders.paid`로 발행하고 shipping이 구독해 배송을 만듭니다. (07장 Spring Cloud Stream → 08.04에서 Spring Kafka로 교체) order는 자기 읽기 모델을 위해 생성·상태 변경 이벤트도 발행·구독합니다. (09.04) 나머지는 아직 독립적으로 동작합니다.
+다른 서비스의 데이터는 ID로만 참조합니다. (상품 ID, 주문 ID, 회원 ID) 서비스 간 호출은 order → product(06장 Feign → 12.05 WebClient + 코루틴, 재시도·서킷 브레이커·폴백) 하나이고, 이벤트는 order가 `ecommerce.orders.paid`로 발행하고 shipping이 구독해 배송을 만듭니다. (07장 Spring Cloud Stream → 08.04에서 Spring Kafka로 교체) order는 자기 읽기 모델을 위해 생성·상태 변경 이벤트도 발행·구독합니다. (09.04) 나머지는 아직 독립적으로 동작합니다.
 서비스 간 연동(주문 시 재고 확인, 결제 완료 → 주문 상태 변경 → 배송 생성 등)은 06장(동기 호출·서킷 브레이커), 07장(이벤트)에서 붙입니다.
 
 ```
@@ -847,7 +854,7 @@ OrderService.createOrder ─ 커밋 ─▶ OrderAuditListener (@TransactionalEve
 
 - `ApplicationCoroutineScope`(Bean): `SupervisorJob`(한 작업이 실패해도 다른 작업·스코프는 유지) + `Dispatchers.IO` + 예외는 에러 로그로. 앱이 종료될 때 실행 중인 작업을 최대 5초 기다린 뒤 취소합니다.
 - 커밋 후에 launch 하므로 롤백된 주문은 감사 로그가 남지 않습니다. 감사 로그가 실패해도 주문에는 영향이 없습니다. (최선을 다해 남김, 잃으면 안 되는 일은 11.04 아웃박스처럼 DB에 같이 저장)
-- 로그는 전용 로거 `audit`로 남깁니다. order의 나머지(웹·JPA·Feign)는 블로킹 Spring MVC 그대로입니다.
+- 로그는 전용 로거 `audit`로 남깁니다. order의 웹·JPA는 블로킹 Spring MVC 그대로입니다. (상품 호출은 12.05에서 코루틴으로)
 
 ```bash
 make logs s=order   # → [atcher-worker-1] audit : [Audit] Action: ORDER_CREATED, Details: Order 1 created by member 2 (total 50000)
@@ -1007,7 +1014,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-s
   --topic ecommerce.orders.paid --from-beginning --formatter-property print.key=true --formatter-property print.partition=true
 ```
 
-#### product 호출 (OpenFeign, 06.01)
+#### product 호출 (06.01 OpenFeign → 12.05 WebClient + 코루틴)
 
 주문 생성 시 항목마다 product-service의 `GET /api/v1/products/{id}`를 호출해 확인합니다.
 
@@ -1018,21 +1025,35 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-s
 | 재고 < 주문 수량 | 409 `재고가 부족합니다: 키보드 (재고 3, 주문 5)` |
 
 ```kotlin
-@FeignClient(name = "product-service")   // Consul 서비스 이름 → LoadBalancer 가 인스턴스 선택
-interface ProductServiceClient {
-    @GetMapping("/api/v1/products/{productId}")
-    fun getProduct(@PathVariable productId: Long): ProductResponse
+// 06.01~11.04: 선언적 Feign 클라이언트 (호출 스레드가 응답까지 블로킹)
+@FeignClient(name = "product-service")
+interface ProductServiceClient { @GetMapping("/api/v1/products/{productId}") fun getProduct(@PathVariable productId: Long): ProductResponse }
+
+// 12.05: @LoadBalanced WebClient + 코루틴 (응답을 기다리는 동안 코루틴만 일시 중단, 스레드는 반납)
+@Component
+class ProductServiceClient(webClientBuilder: WebClient.Builder /* @LoadBalanced */, …) {
+    private val webClient = webClientBuilder.clone().baseUrl("http://product-service").build()
+
+    suspend fun getProduct(productId: Long): ProductResponse =
+        circuitBreaker.executeSuspendFunction { timeLimiter.executeSuspendFunction { retry.executeSuspendFunction {
+            webClient.get().uri("/api/v1/products/{productId}", productId).retrieve().awaitBody<ProductResponse>()
+        } } }   // + 폴백 (아래 06.05)
 }
+
+// OrderService.createOrder (suspend): 상품마다 동시에 조회 → 확인 → 저장만 짧은 JPA 트랜잭션 (Dispatchers.IO)
+val products = supervisorScope { command.lines.map { async { productServiceClient.getProduct(it.productId) } }.map { it.await() } }
 ```
 
-- 인터페이스만 선언하면 Feign이 HTTP 호출 구현체를 만듭니다. (`@EnableFeignClients`, `order/client/`) 서비스 코드에는 URL·HTTP·디스커버리 로직이 없습니다.
+- 서비스 이름(`http://product-service`)으로 부르면 `@LoadBalanced`가 Consul에서 인스턴스를 찾아 실제 주소로 바꿉니다. (`client/WebClientConfig`) 타임아웃은 Netty `HttpClient`에 연결 1초·응답 2초(`clients.connect-timeout`/`response-timeout`)로 겁니다.
+- 주문 생성 컨트롤러도 `suspend`라 Spring MVC가 비동기로 처리합니다. 상품 응답을 기다리는 동안 Tomcat 스레드는 반납되고, 이어지는 처리는 Netty 스레드(`reactor-http-nio`)에서 재개됩니다. JPA 저장은 다시 `Dispatchers.IO`로 옮깁니다.
+- 상품이 여러 개면 동시에 조회해, 1.5초 걸리는 상품 2개 주문이 3초가 아니라 약 1.5초에 끝납니다. (`ProductResilienceTest`)
 - 서비스끼리는 게이트웨이를 거치지 않고 직접 호출합니다. (JWT 검사 없음, 내부 통신)
 - 여기서는 재고 **확인**만 합니다. 실제 차감은 결제 뒤 SAGA의 product 단계에서 합니다. (10.05)
 - 06.01 시점의 문제: product가 죽으면 order가 Feign 기본 타임아웃(연결 10초, 읽기 60초)만큼 기다리고, 그동안 게이트웨이가 먼저 504(5초)를 반환했습니다. → 06.04의 타임아웃·서킷 브레이커로 해결
 
 #### 서킷 브레이커 (Resilience4j, 06.04)
 
-product 장애가 order로 번지지 않도록 Feign 호출을 서킷 브레이커로 감쌉니다. 설정은 `config-repo/order-service.yml`의 `resilience4j.*`입니다.
+product 장애가 order로 번지지 않도록 product 호출을 서킷 브레이커로 감쌉니다. (12.05부터 `resilience4j-kotlin`의 suspend 함수용 `executeSuspendFunction`) 설정은 `config-repo/order-service.yml`의 `resilience4j.*`입니다.
 
 ```
 CLOSED ──(최근 10번 중 50% 이상 실패)──▶ OPEN ──(5초 후)──▶ HALF_OPEN ──(시험 호출 3번 성공)──▶ CLOSED
@@ -1046,7 +1067,7 @@ CLOSED ──(최근 10번 중 50% 이상 실패)──▶ OPEN ──(5초 후)
 | `wait-duration-in-open-state` | 5s | OPEN 유지 시간 |
 | `permitted-number-of-calls-in-half-open-state` | 3 | 복구 확인용 시험 호출 수 |
 | `ignore-exceptions` | 4xx | 없는 상품(404) 등은 장애로 세지 않음 |
-| Feign 타임아웃 / TimeLimiter | 연결 1초·읽기 2초 / 4초 (재시도 포함 전체) | 게이트웨이(5초)보다 먼저 실패 |
+| HTTP 타임아웃 / TimeLimiter | 연결 1초·응답 2초 / 4초 (재시도 포함 전체) | 게이트웨이(5초)보다 먼저 실패 |
 
 | 상황 | order 응답 | 걸린 시간 (실측, 06.05 기준) |
 |---|---|---|
@@ -1063,7 +1084,7 @@ curl -s localhost:8083/actuator/circuitbreakerevents/product-service | jq '.circ
 docker compose start product
 ```
 
-- 서킷 이름은 Feign 클라이언트 이름(`product-service`)입니다. (`FeignCircuitBreakerConfig`의 `CircuitBreakerNameResolver`) 서비스 하나에 서킷 하나라, product의 어느 API가 실패하든 함께 집계됩니다.
+- 서킷·재시도·타임 리미터 이름은 모두 `product-service`입니다. (`ProductServiceClient.SERVICE`, 06장에서는 Feign 클라이언트 이름) 서비스 하나에 서킷 하나라, product의 어느 API가 실패하든 함께 집계됩니다.
 - 폴백(06.05)이 있으므로 서킷 OPEN·타임아웃·5xx 모두 예외 대신 폴백 응답이 됩니다. 아래 표의 실측값은 06.05(재시도 포함) 기준입니다.
 
 #### 재시도 · 폴백 (06.05)
@@ -1072,16 +1093,17 @@ docker compose start product
 OrderService ─▶ [서킷 브레이커 + TimeLimiter 4초 ─▶ (Retry 최대 3번 ─▶ HTTP 호출)] ─▶ product
                        │ 실패(재시도까지 모두 실패, 서킷 OPEN 포함)
                        ▼
-               ProductServiceClientFallbackFactory ─▶ "상품 정보 조회 불가" 응답 ─▶ 503 부드러운 안내
+               폴백 (12.05: ProductServiceClient 의 catch, 06.05: Feign FallbackFactory) ─▶ "상품 정보 조회 불가" 응답 ─▶ 503 부드러운 안내
 ```
 
 | 패턴 | 대응하는 장애 | 이 프로젝트 |
 |---|---|---|
-| 재시도 | 일시적 오류 (순간 네트워크 오류, 배포 중 503) | `resilience4j.retry.instances.product-service`: 최대 3번, 100ms 간격, GET만, IO 예외·502/503/504만 |
+| 재시도 | 일시적 오류 (순간 네트워크 오류, 배포 중 503) | `resilience4j.retry.instances.product-service`: 최대 3번, 100ms 간격, GET 조회만, 연결 실패·응답 타임아웃(`WebClientRequestException`)·502/503/504만 |
 | 서킷 브레이커 | 지속적 장애 | 재시도까지 모두 실패해야 실패 1건. 일시적 오류는 서킷에 영향 없음 |
 | 폴백 | 실패했을 때의 대체 동작 | 404 → 400 (없는 상품), 그 외 → "조회 불가" 기본 응답 → 503 "일시적인 오류로 주문할 수 없습니다. 잠시 후 다시 시도해주세요." |
 
-- 대가: product가 완전히 죽으면 서킷이 열리기 전까지는 주문 하나가 재시도 때문에 약 3.2초(연결 타임아웃 1초 × 3 + 대기) 걸립니다. (06.04는 약 1초) 서킷이 열린 뒤에는 즉시 폴백합니다.
+- 대가: product가 완전히 죽으면 서킷이 열리기 전까지는 주문 하나가 재시도 때문에 약 3.2초(연결 타임아웃 1초 × 3 + 대기) 걸립니다. (06.04는 약 1초, 12.05에서 상품 2개 주문도 동시 조회라 약 3.3초) 서킷이 열린 뒤에는 즉시 폴백합니다.
+- 응답이 계속 2초를 넘기면 2번째 시도 중 타임 리미터(4초)가 끊고 폴백합니다. (게이트웨이 5초 안에 503)
 - 폴백에서 캐시(13장 Redis)의 오래된 상품 정보를 돌려주는 방식으로 발전시킬 수 있습니다.
 
 ### payment (결제)
@@ -1197,6 +1219,6 @@ cd order && ./gradlew bootRun     # DB 기본 주소: localhost:5435/order (conf
 | 서비스 | DB (호스트 포트) | 마이그레이션 | 테스트 |
 |---|---|---|---|
 | product | `product` (5434) | V1 `products` / V2 `stock_deductions` (재고 차감 멱등성) / V3 `outbox` | `ProductTest`(도메인: 재고·상태), `ProductControllerTest`(관리자 CRUD, 검색·페이징, 400/404), `StockSagaTest`(Testcontainers Kafka: 결제 완료 이벤트 → 여러 상품 재고 차감·성공 이벤트, 하나라도 부족하면 아무것도 차감 안 하고 실패 이벤트(사유), 판매 중지·없는 상품도 실패 이벤트, 중복 이벤트는 한 번만 차감) |
-| order | `order` (5435) | V1 `orders`, `order_items` / V2 `order_summaries` (읽기 모델, 기존 주문 이관) / V3 읽기 모델 재동기화 / V4 `cancel_reason` / V5 `outbox` | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문 목록은 읽기 모델에서 최신순·요약 필드만, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `OrderCompensationTest`(재고 차감 실패 이벤트 → 주문 취소·사유·목록 반영, PAID 주문도 취소, 중복 이벤트는 첫 사유 유지), `OutboxTest`(주문과 이벤트가 한 트랜잭션으로 outbox에 저장, Debezium이 그 토픽으로 발행(키·값·헤더), 한 트랜잭션의 이벤트는 저장 순서대로, 롤백된 변경은 outbox에도 없음, 트랜잭션 밖 저장은 예외, 7일 지난 행만 정리), `OrderSagaTest`(재고 차감 성공 → PAID·배송용 결제 완료 이벤트·목록 반영, 중복 이벤트는 한 번만 확정, 취소된 주문은 DLT, 결제 거절 → 사유와 함께 취소), `OrderProjectorTest`(주문 생성 → 잠시 뒤 목록에 요약, 결제 → 취소가 차례로 반영, 상태 변경이 생성보다 먼저 와도 재시도로 반영, 중복 생성은 하나만, 끝내 없는 주문은 DLT), `OrderAuditTest`(단위: 감사 로그를 기다리지 않고 바로 반환·백그라운드에서 기록, 한 작업이 실패해도 스코프 유지, 종료 시 실행 중 작업을 기다림·제한 시간 넘으면 취소), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 Feign HTTP 호출로 검증 |
+| order | `order` (5435) | V1 `orders`, `order_items` / V2 `order_summaries` (읽기 모델, 기존 주문 이관) / V3 읽기 모델 재동기화 / V4 `cancel_reason` / V5 `outbox` | `OrderTest`(생성 검증·상태 전이·배송지 변경 규칙), `OrderControllerTest`(생성 응답은 ID·`Location`만, 내 주문 목록은 읽기 모델에서 최신순·요약 필드만, 취소 204·다른 회원 404, 배송지 변경 204·결제 후 409·빈 값 400, 관리자 전이, 401/404/409, 없는 상품 400·재고 부족 409·판매 중지 409). `OrderEventPublishTest`(PAID 시 Testcontainers Kafka 토픽에 이벤트 도착·내용·키(orderId) 확인, `__TypeId__` 헤더 없음, 토픽 파티션 3개, 결제 전 바꾼 배송지가 이벤트에 실림, 취소·실패한 변경은 미발행), `OrderCompensationTest`(재고 차감 실패 이벤트 → 주문 취소·사유·목록 반영, PAID 주문도 취소, 중복 이벤트는 첫 사유 유지), `OutboxTest`(주문과 이벤트가 한 트랜잭션으로 outbox에 저장, Debezium이 그 토픽으로 발행(키·값·헤더), 한 트랜잭션의 이벤트는 저장 순서대로, 롤백된 변경은 outbox에도 없음, 트랜잭션 밖 저장은 예외, 7일 지난 행만 정리), `OrderSagaTest`(재고 차감 성공 → PAID·배송용 결제 완료 이벤트·목록 반영, 중복 이벤트는 한 번만 확정, 취소된 주문은 DLT, 결제 거절 → 사유와 함께 취소), `OrderProjectorTest`(주문 생성 → 잠시 뒤 목록에 요약, 결제 → 취소가 차례로 반영, 상태 변경이 생성보다 먼저 와도 재시도로 반영, 중복 생성은 하나만, 끝내 없는 주문은 DLT), `OrderAuditTest`(단위: 감사 로그를 기다리지 않고 바로 반환·백그라운드에서 기록, 한 작업이 실패해도 스코프 유지, 종료 시 실행 중 작업을 기다림·제한 시간 넘으면 취소), `ProductResilienceTest`(503 두 번 후 성공 시 재시도로 201·총 3번 호출, 3번 모두 503이면 폴백·서킷 실패 1건, 500·404는 재시도 안 함, 500 연속 시 OPEN·이후 호출 차단, HALF_OPEN → CLOSED 복구, 404는 폴백 없이 400·실패로 세지 않음, 상품 2개를 동시에 조회, 응답 타임아웃 재시도 후 타임 리미터 4초에서 폴백). product는 MockWebServer(`FakeProductService`)를 `SimpleDiscoveryClient`에 `product-service`로 등록해 실제 WebClient HTTP 호출(`@LoadBalanced`)로 검증. 주문 생성 POST는 suspend 핸들러라 `awaitAsync()`(MockMvc `asyncDispatch`)로 결과를 기다림 |
 | payment | `payment` (5436) | V1 `payments` (승인 결제 부분 유니크 인덱스) / V2 `outbox` | `PaymentTest`(승인·실패·취소), `PaymentControllerTest`(승인·중복 409·한도 초과 402·취소 후 재결제), `PaymentCompensationTest`(Testcontainers Kafka: 재고 차감 실패 이벤트 → 승인 결제 취소, 중복 이벤트는 한 번만, 결제 없는 주문은 DLT), `PaymentSagaTest`(주문 생성 이벤트 → 승인·결제 완료 이벤트(상품·수량 포함), 한도 초과 → `FAILED`·결제 실패 이벤트, 중복 이벤트는 한 번만 결제) |
 | shipping | `shipping` (5437) | V1 `shipments` (주문 ID 유니크) | `ShipmentTest`(상태 전이), `ShipmentControllerTest`(생성·중복 409·발송·완료·고객 추적), `ShippingEventConsumerTest`(Testcontainers Kafka에 일반 `KafkaProducer`로 키 + JSON 발행 → 배송 `READY` 생성, 중복 이벤트는 하나만, 처리 실패는 3번 시도 후 DLT(실패 원인 헤더)·다음 메시지 정상 처리, 깨진 JSON은 원본 그대로 DLT) |
