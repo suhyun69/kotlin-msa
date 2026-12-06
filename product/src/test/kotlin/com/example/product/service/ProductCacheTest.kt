@@ -16,9 +16,11 @@ import io.kotest.matchers.string.shouldContain
 import jakarta.persistence.EntityNotFoundException
 import org.springframework.aop.support.AopUtils
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.cache.CacheManager
 import org.springframework.context.annotation.Import
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.transaction.support.TransactionTemplate
+import java.util.concurrent.TimeUnit
 
 /**
  * 상품 캐시 통합 테스트 (13.02): @Cacheable 이 실제 Redis(Testcontainers)에 저장·조회하고,
@@ -32,6 +34,7 @@ class ProductCacheTest(
     private val productRepository: ProductRepository,
     private val redis: StringRedisTemplate,
     private val transactionTemplate: TransactionTemplate,
+    private val cacheManager: CacheManager,
 ) : DescribeSpec({
 
     fun product(stock: Int = 10): Long = productRepository.save(Product("키보드", "", 50_000, stock)).id!!
@@ -67,6 +70,19 @@ class ProductCacheTest(
 
             changeStockInDbOnly(id, 3) // 캐시를 모르는 변경
             productService.getProduct(id).stockQuantity shouldBe 10 // 캐시 히트 (DB 를 읽었다면 3)
+        }
+
+        it("products 캐시는 기본 TTL(5분)이 아닌 캐시별 TTL(10분)로 저장된다 (13.03)") {
+            val id = product()
+            productService.getProduct(id)
+
+            val ttl = redis.getExpire("products::$id", TimeUnit.SECONDS)
+            (ttl in 540..600) shouldBe true
+        }
+
+        it("설정하지 않은 캐시 이름은 만들지 않는다 (기본 JDK 직렬화 캐시가 조용히 생기지 않음)") {
+            cacheManager.getCache("unknown").shouldBeNull()
+            cacheManager.getCache("products").shouldNotBeNull()
         }
 
         it("없는 상품(예외)은 캐시하지 않는다") {

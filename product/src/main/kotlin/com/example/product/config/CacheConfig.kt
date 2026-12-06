@@ -10,7 +10,6 @@ import org.springframework.cache.annotation.EnableCaching
 import org.springframework.cache.interceptor.CacheErrorHandler
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
-import org.springframework.data.redis.cache.RedisCacheConfiguration
 import org.springframework.data.redis.cache.RedisCacheWriter
 import org.springframework.data.redis.connection.RedisConnectionFactory
 import org.springframework.data.redis.serializer.JacksonJsonRedisSerializer
@@ -35,6 +34,9 @@ class CacheConfig : CachingConfigurer {
      *   롤백돼도 이미 지워/바꿔 버림)
      * immediateWrites: Spring Data Redis 4 는 기본으로 저장·삭제를 비동기로 보내고 실패를 조용히 버린다.
      *   삭제가 끝난 뒤 응답하고, 실패하면 로그가 남도록 동기로 쓴다. (ErrorLoggingCacheWriter)
+     * 캐시별 설정 (13.03): 기본값(spring.cache.redis.*: TTL 5분, null 저장 안 함, 키 접두사)을 바탕으로 캐시마다 TTL·값 타입을 정한다.
+     *   여기 등록하지 않은 이름은 쓰지 못하게 한다 (disableCreateOnMissingCache): 오타나 설정을 빠뜨린 캐시가
+     *   기본 JDK 직렬화로 조용히 만들어지는 대신 'Cannot find cache named ...' 로 바로 드러난다.
      */
     @Bean
     fun productCacheCustomizer(
@@ -46,10 +48,11 @@ class CacheConfig : CachingConfigurer {
             .cacheWriter(ErrorLoggingCacheWriter(RedisCacheWriter.create(connectionFactory) { it.immediateWrites() }))
             .withCacheConfiguration(
                 PRODUCTS,
-                RedisCacheConfiguration.defaultCacheConfig()
+                builder.cacheDefaults() // Boot 가 spring.cache.redis.* 로 만든 기본 설정
                     .entryTtl(ttl)
                     .serializeValuesWith(SerializationPair.fromSerializer(JacksonJsonRedisSerializer(jsonMapper, ProductResponse::class.java))),
             )
+            .disableCreateOnMissingCache()
             .transactionAware()
     }
 

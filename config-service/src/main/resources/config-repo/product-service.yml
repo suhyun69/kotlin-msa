@@ -14,6 +14,10 @@ spring:
   # --- 캐시 (wikidocs 13.02): Spring Cache 추상화의 구현체로 Redis ---
   cache:
     type: redis # 구현체를 바꿀 때(예: caffeine)는 여기만. 서비스 코드는 @Cacheable 만 안다
+    redis:
+      # 모든 캐시의 기본값 (13.03). 캐시별 TTL·값 타입은 CacheConfig 에서 (products 는 cache.ttl.products)
+      time-to-live: 5m
+      cache-null-values: false # null 결과는 저장하지 않는다
   data:
     redis:
       host: ${REDIS_HOST:localhost}
@@ -22,7 +26,7 @@ spring:
       timeout: 500ms
       connect-timeout: 500ms
 
-# 상품 캐시 만료 (CacheConfig). 변경 시 바로 지우지만(@CacheEvict), 놓친 경우의 안전망
+# 캐시별 만료 (CacheConfig). 변경 시 바로 지우지만(@CacheEvict), 놓친 경우의 안전망
 cache:
   ttl:
     products: 10m
