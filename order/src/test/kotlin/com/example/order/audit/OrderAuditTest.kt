@@ -25,12 +25,18 @@ class OrderAuditTest : DescribeSpec({
         it("감사 로그를 기다리지 않고 바로 반환하고, 감사 로그는 백그라운드 코루틴에서 남는다") {
             val scope = ApplicationCoroutineScope()
             val auditLogService = mockk<AuditLogService>()
-            coEvery { auditLogService.record(any(), any()) } coAnswers { delay(500) } // 느린 저장소 흉내
+            coEvery { auditLogService.record(any(), any(), any()) } coAnswers { delay(500) } // 느린 저장소 흉내
             val listener = OrderAuditListener(scope, auditLogService)
 
             measureTime { listener.on(event(1)) }.inWholeMilliseconds shouldBeLessThan 100
 
-            coVerify(timeout = 2_000) { auditLogService.record("ORDER_CREATED", "Order 1 created by member 7 (total 120000)") }
+            coVerify(timeout = 2_000) {
+                auditLogService.record(
+                    "ORDER_CREATED",
+                    "Order 1 created by member 7 (total 120000)",
+                    mapOf("orderId" to 1L, "memberId" to 7L, "amount" to 120_000L), // 구조화된 로그 필드 (17.01)
+                )
+            }
             scope.destroy()
         }
     }

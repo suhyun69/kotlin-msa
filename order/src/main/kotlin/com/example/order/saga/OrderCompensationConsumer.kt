@@ -21,7 +21,8 @@ class OrderCompensationConsumer(
         properties = ["auto.offset.reset=earliest"],
     )
     fun handleStockDecreaseFailed(event: StockDecreaseFailedEvent) {
-        log.info("StockDecreaseFailedEvent received. Cancelling order for orderId: {} ({})", event.orderId, event.reason)
+        log.atInfo().addKeyValue("orderId", event.orderId).addKeyValue("reason", event.reason)
+            .log("StockDecreaseFailedEvent received. Cancelling order for orderId: {} ({})", event.orderId, event.reason)
         val cancelled = orderService.cancelOrderForSaga(event.orderId, event.reason)
         if (!cancelled) log.warn("Order {} is already cancelled. Skipping.", event.orderId)
     }

@@ -26,6 +26,7 @@ class OrderAuditListener(
             auditLogService.record(
                 action = "ORDER_CREATED",
                 details = "Order ${event.orderId} created by member ${event.memberId} (total ${event.totalAmount})",
+                fields = mapOf("orderId" to event.orderId, "memberId" to event.memberId, "amount" to event.totalAmount),
             )
         }
     }

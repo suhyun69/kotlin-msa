@@ -31,10 +31,15 @@ class GlobalLoggingFilter : GlobalFilter, Ordered {
         // chain.filter(exchange)가 실행되어야 다음 필터 또는 목적지로 요청이 전달된다.
         return chain.filter(exchange).then(
             Mono.fromRunnable {
-                log.info(
-                    "<<<<< [Global Filter] Response: ID={}, Status={}, latency={}ms",
-                    request.id, exchange.response.statusCode, System.currentTimeMillis() - startTime,
-                )
+                val latency = System.currentTimeMillis() - startTime
+                // 구조화된 로그 (17.01): 상태 코드·지연 시간을 숫자 필드로 → "5xx 응답", "1초 넘게 걸린 요청" 같은 검색·집계
+                log.atInfo()
+                    .addKeyValue("requestId", request.id)
+                    .addKeyValue("method", request.method.name())
+                    .addKeyValue("path", request.path.value())
+                    .addKeyValue("status", exchange.response.statusCode?.value())
+                    .addKeyValue("latencyMs", latency)
+                    .log("<<<<< [Global Filter] Response: ID={}, Status={}, latency={}ms", request.id, exchange.response.statusCode, latency)
             },
         )
     }

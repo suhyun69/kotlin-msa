@@ -65,12 +65,16 @@ class PaymentService(
             val paymentKey = paymentGateway.approve(event.orderId, event.totalAmount, method)
             paymentRepository.save(Payment.approved(event.orderId, event.memberId, event.totalAmount, method, paymentKey))
             eventPublisher.publishEvent(PaymentCompletedEvent(event.orderId, event.memberId, event.totalAmount, event.orderLines))
-            log.info("Payment approved for orderId: {}", event.orderId)
+            // 구조화된 로그 (17.01): 메시지는 사람용, addKeyValue 는 JSON 필드 (orderId 등 이름은 모든 서비스에서 같게)
+            log.atInfo().addKeyValue("orderId", event.orderId).addKeyValue("memberId", event.memberId)
+                .addKeyValue("amount", event.totalAmount).log("Payment approved for orderId: {}", event.orderId)
         } catch (e: PaymentDeclinedException) {
             val reason = e.message ?: "결제 거절"
             paymentRepository.save(Payment.failed(event.orderId, event.memberId, event.totalAmount, method, reason))
             eventPublisher.publishEvent(PaymentFailedEvent(event.orderId, event.memberId, reason))
-            log.warn("Payment declined for orderId: {} ({})", event.orderId, reason)
+            log.atWarn().addKeyValue("orderId", event.orderId).addKeyValue("memberId", event.memberId)
+                .addKeyValue("amount", event.totalAmount).addKeyValue("reason", reason)
+                .log("Payment declined for orderId: {} ({})", event.orderId, reason)
         }
     }
 
@@ -111,7 +115,7 @@ class PaymentService(
         }
         paymentGateway.cancel(payment.paymentKey!!) // 외부 PG 환불 요청
         payment.cancel()
-        log.info("Payment refunded successfully for orderId: {}", orderId)
+        log.atInfo().addKeyValue("orderId", orderId).log("Payment refunded successfully for orderId: {}", orderId)
     }
 
     fun getAllPayments(status: PaymentStatus?): List<PaymentResponse> =

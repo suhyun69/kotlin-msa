@@ -49,7 +49,8 @@ class StockService(
             val reason = failures.joinToString(", ")
             stockDeductionRepository.save(StockDeduction.failed(event.orderId, reason))
             eventPublisher.publishEvent(StockDecreaseFailedEvent(event.orderId, event.memberId, reason, event.orderLines))
-            log.warn("Stock decrease failed for orderId: {} ({})", event.orderId, reason)
+            log.atWarn().addKeyValue("orderId", event.orderId).addKeyValue("reason", reason)
+                .log("Stock decrease failed for orderId: {} ({})", event.orderId, reason)
             return
         }
         quantities.forEach { (productId, quantity) -> products.getValue(productId).decreaseStock(quantity) }
@@ -57,6 +58,8 @@ class StockService(
         cacheManager.getCache(PRODUCTS)?.let { cache -> quantities.keys.forEach(cache::evict) }
         stockDeductionRepository.save(StockDeduction.decreased(event.orderId))
         eventPublisher.publishEvent(StockDecreasedEvent(event.orderId, event.memberId))
-        log.info("Stock decreased for orderId: {}", event.orderId)
+        // 구조화된 로그 (17.01): productIds 는 JSON 배열 필드로
+        log.atInfo().addKeyValue("orderId", event.orderId).addKeyValue("productIds", quantities.keys.toList())
+            .log("Stock decreased for orderId: {}", event.orderId)
     }
 }

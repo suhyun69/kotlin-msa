@@ -23,7 +23,7 @@ class OrderSagaConsumer(
         properties = ["auto.offset.reset=earliest"],
     )
     fun handleStockDecreased(event: StockDecreasedEvent) {
-        log.info("StockDecreasedEvent received. Confirming order for orderId: {}", event.orderId)
+        log.atInfo().addKeyValue("orderId", event.orderId).log("StockDecreasedEvent received. Confirming order for orderId: {}", event.orderId)
         if (!orderService.confirmOrderForSaga(event.orderId)) log.warn("Order {} is already confirmed. Skipping.", event.orderId)
     }
 
@@ -33,7 +33,8 @@ class OrderSagaConsumer(
         properties = ["auto.offset.reset=earliest"],
     )
     fun handlePaymentFailed(event: PaymentFailedEvent) {
-        log.info("PaymentFailedEvent received. Cancelling order for orderId: {} ({})", event.orderId, event.reason)
+        log.atInfo().addKeyValue("orderId", event.orderId).addKeyValue("reason", event.reason)
+            .log("PaymentFailedEvent received. Cancelling order for orderId: {} ({})", event.orderId, event.reason)
         if (!orderService.cancelOrderForSaga(event.orderId, event.reason)) log.warn("Order {} is already cancelled. Skipping.", event.orderId)
     }
 }

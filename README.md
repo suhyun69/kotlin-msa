@@ -108,6 +108,7 @@ curl http://localhost:8080/api/v1/admin/members -H "Authorization: Bearer $ADMIN
 - Debezium 3.7 (Kafka Connect, PostgreSQL `pgoutput` + Outbox Event Router): 트랜잭셔널 아웃박스 발행 (11.04)
 - PostgreSQL 17, Flyway
 - Redis 8 + Spring Cache 추상화 (`@Cacheable`·`@CacheEvict`, Spring Data Redis·Lettuce): product 상품 상세 캐시 (13.02)
+- 로깅: Logback + Spring Boot 구조화된 로깅(`logging.structured.format.console=ecs`, Elastic Common Schema JSON), SLF4J 2 fluent API `addKeyValue` (17.01)
 - Gradle 9.9 (Kotlin DSL)
 - Docker Compose
 - API 문서: springdoc-openapi 3 (Swagger UI)
@@ -184,6 +185,7 @@ kotlin-msa/
 | [13.02](https://wikidocs.net/298684) | Spring Cache 추상화: product 상품 상세에 `@Cacheable` + Redis, 코틀린 final과 AOP 프록시(kotlin-spring 플러그인) | product, docker-compose(redis) |
 | [13.03](https://wikidocs.net/298683) | Redis 활용: 캐시 JSON 직렬화·캐시별 TTL(13.02에서 적용), 기본 TTL 5분·등록된 캐시만 허용 보강. gateway 세션 캐시(Spring Session)는 적용 안 함 (JWT 무상태) | product |
 | [13.05](https://wikidocs.net/298686) | 이벤트 기반 캐시 무효화: Debezium CDC로 `products` 변경 → Kafka → product가 Redis 캐시 삭제 (`@CacheEvict`와 함께) | product, debezium |
+| [17.01](https://wikidocs.net/299168) | 구조화된 로깅: docker-compose에서 모든 서비스 로그를 한 줄 JSON(ECS)으로, 주요 비즈니스 로그에 `orderId`·`amount` 같은 키-값 필드 | 전 서비스, docker-compose |
 
 ## 빠른 시작
 
@@ -395,6 +397,11 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 13.05 `@CacheEvict` | CDC로 무효화하면 필요 없음 (삭제) | 유지: 앱 자신의 변경은 커밋 직후 `@CacheEvict`로, CDC는 한 번 더 | CDC는 커밋보다 늦게 도착(실측 약 0.6초)해, 관리자가 수정 직후 조회하거나 order가 판매 중지 직후 확인하면 옛 값이 보임. CDC는 앱 밖 변경(DB 직접 수정)과 지운 직후 옛 값이 다시 채워지는 경쟁 상태를 잡는 안전망 |
 | 13.05 CDC 커넥터 | 토픽 `db.product-service.products`, 전체 행 | 커넥터 `product-cache`: 토픽 `cdc.product.public.products`, 열은 `id`만(`column.include.list`), INSERT·TRUNCATE 제외(`skipped.operations=c,t`), 스냅숏 없음(`no_data`), 키·값은 스키마 없는 JSON. 복제 슬롯·publication은 `product_cache`로 outbox와 따로 | 무효화에는 ID만 필요. 새 상품은 캐시에 없으므로 INSERT는 지울 것이 없음 |
 | 13.05 이벤트 파싱 | 값의 `payload.after.id` / `before.id` (Jackson 2 `ObjectMapper`, DTO 3개) | Kafka 키 `{"id":N}`만 읽음 (Debezium 키 = 기본 키) | 삭제·수정 모두 키에 ID가 있고, 값 구조(스키마 포함 여부)에 영향받지 않음 |
+| 17.01 JSON 인코더 | `logstash-logback-encoder` 의존성 + `logback-spring.xml`(`LogstashEncoder`, 프로파일별 appender) | 라이브러리·XML 없이 Spring Boot 내장 구조화된 로깅 `logging.structured.format.console=ecs` | Boot 3.4부터 ECS·Logstash·GELF JSON을 기본 제공. 설정 한 줄(환경 변수)로 끝나고 서비스 7개에 같은 XML을 복사하지 않아도 됨 |
+| 17.01 JSON 형식 | Logstash 형식 (`@timestamp`, `level`, `logger_name`, …) | Elastic Common Schema 8.11 (`log.level`, `log.logger`, `service.name`·`service.version`·`service.environment`, `process.thread.name`) | Elasticsearch·Kibana(17.02~)가 바로 이해하는 표준 필드. 서비스 이름·버전·환경이 줄마다 붙어 여러 서비스 로그를 모아도 구분됨 |
+| 17.01 키-값 필드 | `StructuredArguments.kv("orderId", id)` (logstash 전용) | SLF4J 2 fluent API `log.atInfo().addKeyValue("orderId", id).log(...)`. 메시지는 사람이 읽는 문장 그대로 두고 필드를 덧붙임 | 표준 SLF4J API라 인코더에 묶이지 않음. Boot의 ECS·Logstash 포맷터 모두 키-값 쌍을 JSON 최상위 필드로 출력 |
+| 17.01 적용 범위 | 프로파일(`prod`)로 JSON/텍스트 전환 | docker-compose의 환경 변수(`LOGGING_STRUCTURED_FORMAT_CONSOLE`)로만 JSON. IDE·`bootRun`·테스트는 텍스트 그대로 | 로그 수집기가 읽는 곳(컨테이너 stdout)만 JSON이면 됨. dev 프로파일로 띄운 compose에서도 JSON을 확인할 수 있음 |
+| 17.01 MDC·traceId | MDC에 `traceId` 넣는 필터 | 이번에는 없음 (gateway의 요청 ID는 필드 `requestId`로만) | 분산 추적(Micrometer Tracing)이 traceId를 MDC에 자동으로 넣음 → 17.04/19장에서. ECS 포맷터는 MDC도 필드로 출력하므로 그때 코드 변경 없음 |
 | 13.05 오류 처리 | 모든 예외를 잡아 로그 | 키에 ID가 없으면 건너뜀, Redis 오류는 `ErrorLoggingCacheWriter`가 로그만 (놓치면 TTL), 그 밖은 공통 재시도 후 `.dlt` | 13.02와 같은 기준 |
 | 12.03 member 테스트 | - | MockMvc → `WebTestClient`, 서비스 단위 테스트는 그대로 (Kotest 테스트 블록이 코루틴이라 suspend 함수를 바로 호출) | MockMvc는 서블릿 전용 |
 | 12.04 역할 저장 | (언급 없음. 책의 `Member`에는 역할이 없음) | `member_roles` 테이블 → `members.roles VARCHAR(20)[]` 배열 컬럼 (V4가 기존 역할을 옮기고 테이블 삭제) | R2DBC는 `@ElementCollection` 같은 컬렉션 테이블·연관관계를 매핑하지 않음. 회원 한 행에 역할을 같이 두면 조회 한 번으로 끝남 |
@@ -405,6 +412,44 @@ SPRING_PROFILES_ACTIVE=prod JWT_SECRET=<256비트 이상 운영 키> make up
 | 컨트롤러 | "분리할 수도 있다" | `OrderCommandController`(POST·PATCH) / `OrderQueryController`(GET)로 분리 | 같은 경로(`/api/v1/orders`), 메서드로 역할 구분 |
 | 이벤트 클래스 위치 | 공통 모듈 또는 각 서비스 | 구독하는 서비스(`shipping/event/OrderPaidEvent`)에 필요한 필드만 정의 | 서비스 간 공유 라이브러리 결합을 피함 (JSON으로 주고받음) |
 | DB 공통 설정 | 서비스마다 반복 | JPA·Flyway 설정은 `application.yml`, prod DB 접속 정보(`${DB_URL}` 등)는 `application-prod.yml`에 한 번만 | DB를 쓰는 서비스가 5개로 늘어 중복 제거 |
+
+## 로그 (구조화된 로깅, 17.01)
+
+docker-compose로 띄운 서비스는 콘솔에 한 줄 JSON([Elastic Common Schema](https://www.elastic.co/guide/en/ecs/current/index.html))을 씁니다. 설정은 서비스마다 환경 변수 두 개뿐이고(`LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs`, `LOGGING_STRUCTURED_ECS_SERVICE_ENVIRONMENT`), IDE·Gradle 실행과 테스트는 지금처럼 텍스트로 나옵니다.
+
+```json
+{"@timestamp":"2026-12-06T13:33:10.12Z","log":{"level":"INFO","logger":"com.example.payment.service.PaymentService"},
+ "process":{"pid":1,"thread":{"name":"..."}},"service":{"name":"payment-service","version":"0.0.1-SNAPSHOT","environment":"dev"},
+ "message":"Payment approved for orderId: 5","orderId":5,"memberId":3,"amount":1,"ecs":{"version":"8.11"}}
+```
+
+주요 비즈니스 로그는 메시지와 별도로 키-값 필드를 붙입니다 (`log.atInfo().addKeyValue("orderId", id).log(...)`).
+
+| 서비스 | 로그 | 필드 |
+|---|---|---|
+| gateway | `GlobalLoggingFilter` 응답 | `requestId`, `method`, `path`, `status`, `latencyMs` |
+| order | 감사 로그 `ORDER_CREATED` | `action`, `orderId`, `memberId`, `amount` |
+| order | SAGA 확정·보상 (`OrderSagaConsumer`, `OrderCompensationConsumer`) | `orderId`, `reason` |
+| payment | 결제 승인·거절·환불 | `orderId`, `memberId`, `amount`, `reason` |
+| product | 재고 차감·실패, CDC 캐시 무효화 | `orderId`, `productIds`, `reason`, `productId` |
+| shipping | 배송 생성 | `orderId`, `memberId` |
+
+```bash
+# 주문 하나가 서비스들을 거친 흔적 (jq로 필드 검색)
+docker compose logs --no-log-prefix order payment product shipping \
+  | grep '^{' | jq -sc 'map(select(.orderId == 5)) | sort_by(."@timestamp")[] | {svc: .service.name, message}'
+# → order-service  [Audit] Action: ORDER_CREATED ...
+#   payment-service Payment approved for orderId: 5
+#   product-service Stock decreased for orderId: 5
+#   order-service  StockDecreasedEvent received. Confirming order for orderId: 5
+#   shipping-service Shipment created for orderId: 5
+
+# 게이트웨이에서 느린 요청(500ms 이상)만
+docker compose logs --no-log-prefix gateway | grep '^{' | jq -c 'select(.latencyMs >= 500) | {method, path, status, latencyMs}'
+
+# 경고 이상만
+docker compose logs --no-log-prefix product | grep '^{' | jq -c 'select(.log.level == "WARN" or .log.level == "ERROR")'
+```
 
 ## API 문서 (Swagger UI)
 

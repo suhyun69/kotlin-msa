@@ -83,6 +83,9 @@ services:
       kafka:
         condition: service_healthy # 설정 변경 이벤트를 Bus 로 발행
     environment:
+      # 구조화된 로깅 (wikidocs 17.01): 콘솔에 한 줄 JSON (Elastic Common Schema). 로컬 실행·테스트는 사람이 읽는 텍스트 그대로
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+      LOGGING_STRUCTURED_ECS_SERVICE_ENVIRONMENT: ${SPRING_PROFILES_ACTIVE:-dev}
       CONSUL_HOST: consul
       KAFKA_BROKERS: kafka:9092
       # 설정 폴더를 볼륨으로 마운트해 사용 → 파일 수정 시 config-monitor 가 감지해 Bus 로 전체 서비스에 리프레시 전파
@@ -126,6 +129,9 @@ services:
       kafka:
         condition: service_healthy # Bus 로 리프레시 이벤트 수신
     environment:
+      # 구조화된 로깅 (wikidocs 17.01): 콘솔에 한 줄 JSON (Elastic Common Schema). 로컬 실행·테스트는 사람이 읽는 텍스트 그대로
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+      LOGGING_STRUCTURED_ECS_SERVICE_ENVIRONMENT: ${SPRING_PROFILES_ACTIVE:-dev}
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev} # 설정 프로파일 (dev | prod)
       CONFIG_SERVER_URI: http://config-service:8888
       KAFKA_BROKERS: kafka:9092
@@ -173,6 +179,9 @@ services:
       redis:
         condition: service_healthy # 캐시 (없어도 DB 로 동작하지만 처음부터 캐시가 붙도록)
     environment:
+      # 구조화된 로깅 (wikidocs 17.01): 콘솔에 한 줄 JSON (Elastic Common Schema). 로컬 실행·테스트는 사람이 읽는 텍스트 그대로
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+      LOGGING_STRUCTURED_ECS_SERVICE_ENVIRONMENT: ${SPRING_PROFILES_ACTIVE:-dev}
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       CONFIG_SERVER_URI: http://config-service:8888
       KAFKA_BROKERS: kafka:9092
@@ -214,6 +223,9 @@ services:
       kafka:
         condition: service_healthy
     environment:
+      # 구조화된 로깅 (wikidocs 17.01): 콘솔에 한 줄 JSON (Elastic Common Schema). 로컬 실행·테스트는 사람이 읽는 텍스트 그대로
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+      LOGGING_STRUCTURED_ECS_SERVICE_ENVIRONMENT: ${SPRING_PROFILES_ACTIVE:-dev}
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       CONFIG_SERVER_URI: http://config-service:8888
       KAFKA_BROKERS: kafka:9092
@@ -254,6 +266,9 @@ services:
       kafka:
         condition: service_healthy
     environment:
+      # 구조화된 로깅 (wikidocs 17.01): 콘솔에 한 줄 JSON (Elastic Common Schema). 로컬 실행·테스트는 사람이 읽는 텍스트 그대로
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+      LOGGING_STRUCTURED_ECS_SERVICE_ENVIRONMENT: ${SPRING_PROFILES_ACTIVE:-dev}
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       CONFIG_SERVER_URI: http://config-service:8888
       KAFKA_BROKERS: kafka:9092
@@ -293,6 +308,9 @@ services:
       kafka:
         condition: service_healthy
     environment:
+      # 구조화된 로깅 (wikidocs 17.01): 콘솔에 한 줄 JSON (Elastic Common Schema). 로컬 실행·테스트는 사람이 읽는 텍스트 그대로
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+      LOGGING_STRUCTURED_ECS_SERVICE_ENVIRONMENT: ${SPRING_PROFILES_ACTIVE:-dev}
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       CONFIG_SERVER_URI: http://config-service:8888
       KAFKA_BROKERS: kafka:9092
@@ -323,6 +341,9 @@ services:
       shipping:
         condition: service_started
     environment:
+      # 구조화된 로깅 (wikidocs 17.01): 콘솔에 한 줄 JSON (Elastic Common Schema). 로컬 실행·테스트는 사람이 읽는 텍스트 그대로
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+      LOGGING_STRUCTURED_ECS_SERVICE_ENVIRONMENT: ${SPRING_PROFILES_ACTIVE:-dev}
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       CONFIG_SERVER_URI: http://config-service:8888
       KAFKA_BROKERS: kafka:9092

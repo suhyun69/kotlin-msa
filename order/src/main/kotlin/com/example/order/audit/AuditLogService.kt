@@ -12,7 +12,9 @@ import org.springframework.stereotype.Service
 class AuditLogService {
     private val log = LoggerFactory.getLogger("audit")
 
-    suspend fun record(action: String, details: String) {
-        log.info("[Audit] Action: {}, Details: {}", action, details)
+    /** fields: 검색·집계용 JSON 필드 (17.01 구조화된 로깅, 예: orderId·memberId·amount) */
+    suspend fun record(action: String, details: String, fields: Map<String, Any> = emptyMap()) {
+        fields.entries.fold(log.atInfo().addKeyValue("action", action)) { builder, (key, value) -> builder.addKeyValue(key, value) }
+            .log("[Audit] Action: {}, Details: {}", action, details)
     }
 }

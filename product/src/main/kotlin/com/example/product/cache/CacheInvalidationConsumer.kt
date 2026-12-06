@@ -40,7 +40,7 @@ class CacheInvalidationConsumer(
         }
         // 트랜잭션 밖이라 바로 지운다. Redis 오류는 ErrorLoggingCacheWriter 가 로그만 (놓치면 TTL 까지)
         cache.evict(productId)
-        log.info("Cache invalidated by CDC: products::{}", productId)
+        log.atInfo().addKeyValue("productId", productId).log("Cache invalidated by CDC: products::{}", productId)
     }
 
     companion object {

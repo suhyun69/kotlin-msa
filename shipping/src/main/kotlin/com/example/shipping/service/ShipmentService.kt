@@ -54,7 +54,8 @@ class ShipmentService(
             address = event.address,
         )
         shipmentRepository.save(shipment)
-        log.info("Shipment created for orderId: {}", event.orderId)
+        log.atInfo().addKeyValue("orderId", event.orderId).addKeyValue("memberId", event.memberId)
+            .log("Shipment created for orderId: {}", event.orderId)
     }
 
     // ---- 관리자 ----
